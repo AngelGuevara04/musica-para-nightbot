@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "AngelGuevara04/musica-para-nightbot"
 EXE_ASSET_NAME = "MusicaParaNightbot.exe"
 USER_AGENT = f"MusicaParaNightbot/{APP_VERSION}"
@@ -82,6 +82,34 @@ def check_for_updates(repo: str = GITHUB_REPO) -> UpdateInfo | None:
     )
 
 
+def _build_clean_env() -> dict[str, str]:
+    """Strip PyInstaller --onefile temporary env vars so the relaunched .exe starts cleanly."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    clean: dict[str, str] = {}
+    blocked_exact = {
+        "_MEIPASS",
+        "_MEIPASS2",
+        "TCL_LIBRARY",
+        "TK_LIBRARY",
+        "PYTHONPATH",
+        "PYTHONHOME",
+    }
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if ku in blocked_exact or ku.startswith("_PYI_"):
+            continue
+        if ku == "PATH":
+            parts = [
+                p
+                for p in v.split(os.pathsep)
+                if p and (not meipass or meipass.lower() not in p.lower()) and "\\_mei" not in p.lower()
+            ]
+            clean[k] = os.pathsep.join(parts)
+        else:
+            clean[k] = v
+    return clean
+
+
 def download_and_launch_updater(
     info: UpdateInfo,
     on_progress: Callable[[int], None] | None = None,
@@ -114,12 +142,17 @@ def download_and_launch_updater(
         staged_exe.unlink(missing_ok=True)
         raise RuntimeError("La descarga parece incompleta. Intenta nuevamente.")
 
-    # Write a detached helper script that waits for this process to exit, swaps the .exe, and relaunches
+    # Write a detached helper script that waits for this process to exit, swaps the .exe, and relaunches cleanly
     bat_path = Path(tempfile.gettempdir()) / f"actualizar_nightbot_{os.getpid()}.bat"
     bat_content = (
         "@echo off\r\n"
         "setlocal\r\n"
+        'set "_MEIPASS="\r\n'
+        'set "_MEIPASS2="\r\n'
+        'set "TCL_LIBRARY="\r\n'
+        'set "TK_LIBRARY="\r\n'
         f'set "TARGET={current_exe}"\r\n'
+        f'set "TARGET_DIR={current_exe.parent}"\r\n'
         f'set "STAGED={staged_exe}"\r\n'
         "for /L %%i in (1,1,20) do (\r\n"
         "    timeout /t 1 /nobreak >nul\r\n"
@@ -127,7 +160,7 @@ def download_and_launch_updater(
         "    if not errorlevel 1 goto launch\r\n"
         ")\r\n"
         ":launch\r\n"
-        'start "" "%TARGET%"\r\n'
+        'start "" /D "%TARGET_DIR%" "%TARGET%"\r\n'
         'del "%~f0" >nul 2>&1\r\n'
     )
     bat_path.write_text(bat_content, encoding="utf-8")
@@ -138,5 +171,7 @@ def download_and_launch_updater(
     subprocess.Popen(
         ["cmd", "/c", str(bat_path)],
         creationflags=creation_flags,
+        env=_build_clean_env(),
+        cwd=str(tempfile.gettempdir()),
         close_fds=True,
     )
