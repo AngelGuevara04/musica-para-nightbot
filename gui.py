@@ -1,0 +1,2245 @@
+from __future__ import annotations
+
+import datetime
+import random
+import threading
+import time
+import webbrowser
+from collections import deque
+from pathlib import Path
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from config import AppConfig, load_config, load_queue_backup, save_config, save_queue_backup
+from nightbot_service import NightbotQueueState, NightbotService
+from twitch_client import TwitchIRCClient
+from updater import (
+    APP_VERSION,
+    UpdateInfo,
+    check_for_updates,
+    download_and_launch_updater,
+    is_frozen_exe,
+)
+from youtube_service import MOOD_PRESETS, SongItem, YouTubeService
+
+# Modern low-glare dark studio palette (flat native rendering, zero image overhead)
+APP_BG = "#0E0E14"
+HEADER_BG = "#14141F"
+PANEL_BG = "#151520"
+CARD_BORDER = "#252538"
+ITEM_BG = "#1C1C2B"
+ITEM_HOVER = "#26263A"
+STREAM_ITEM_BG = "#172030"
+NOW_PLAYING_BG = "#22183A"
+AUTO_DJ_BG = "#2A2115"
+PILL_BG = "#1D1D2C"
+BTN_SECONDARY = "#2B2B3F"
+BTN_SECONDARY_HOVER = "#393954"
+
+TWITCH_PURPLE = "#9146FF"
+TWITCH_PURPLE_HOVER = "#772CE8"
+SUCCESS_GREEN = "#22C55E"
+WARN_AMBER = "#F59E0B"
+DANGER_RED = "#EF4444"
+TEXT_PRIMARY = "#F3F4F6"
+TEXT_MUTED = "#9898B0"
+
+AUTO_DJ_LEAD_SECONDS = 10
+NIGHTBOT_POLL_ACTIVE = 12.0
+NIGHTBOT_POLL_IDLE = 25.0
+AUTO_DJ_POST_SEND_GUARD = 20.0
+SCHEDULER_TICK_MS = 1000
+MAX_LOG_LINES = 200
+MAX_HISTORY_IDS = 500
+
+
+class SongRequesterApp(ctk.CTk):
+    def __init__(self) -> None:
+        super().__init__()
+
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+
+        self.title(f"Música para Nightbot v{APP_VERSION}")
+        self.geometry("1160x740")
+        self.minsize(980, 620)
+        self.configure(fg_color=APP_BG)
+
+        # Shared font cache (reused across all cards to prevent Tk font allocations/leaks)
+        self.f_brand = ctk.CTkFont(size=18, weight="bold")
+        self.f_h2 = ctk.CTkFont(size=14, weight="bold")
+        self.f_bold_13 = ctk.CTkFont(size=13, weight="bold")
+        self.f_bold_12 = ctk.CTkFont(size=12, weight="bold")
+        self.f_reg_12 = ctk.CTkFont(size=12)
+        self.f_bold_11 = ctk.CTkFont(size=11, weight="bold")
+        self.f_reg_11 = ctk.CTkFont(size=11)
+        self.f_tiny = ctk.CTkFont(size=10, weight="bold")
+
+        self.config_data: AppConfig = load_config()
+        self.yt = YouTubeService()
+        self.nightbot = NightbotService()
+        self.irc = TwitchIRCClient(
+            on_log=lambda msg: self.after(0, self.log, msg),
+            on_status=lambda connected, text: self.after(0, self._update_connection_ui, connected, text),
+            on_bot_feedback=lambda kind, text: self.after(0, self._handle_bot_feedback, kind, text),
+        )
+
+        self.queue: list[SongItem] = [
+            SongItem.from_dict(item) for item in load_queue_backup() if item.get("url")
+        ]
+        self._history_deque: deque[str] = deque(maxlen=MAX_HISTORY_IDS)
+        self.history_ids: set[str] = set()
+        self.last_sent_song: SongItem | None = None
+        self.last_sent_time: float = 0.0
+        self.current_recommendations: list[SongItem] = []
+
+        self.stream_queue_state: NightbotQueueState | None = None
+        self._nightbot_fetching: bool = False
+        self._last_nightbot_poll: float = 0.0
+        self._nightbot_last_error: str = ""
+        self._last_queue_render_sig: tuple | None = None
+        self._last_timer_display: tuple[str, str] | None = None
+        self._log_line_count: int = 0
+        self._available_update: UpdateInfo | None = None
+        self._checking_updates: bool = False
+
+        self.auto_running: bool = False
+        self.next_send_at: float | None = None
+        self._auto_dj_send_at: float | None = None
+        self._busy_refill: bool = False
+        self._auto_dj_token: int = 0
+        self._last_auto_dj_attempt: float = 0.0
+        self._retry_requeued_for_ts: float = 0.0
+
+        self._build_ui()
+        self._load_config_into_form()
+        self._update_channel_pill()
+        self._refresh_queue_ui(force=True)
+        self._update_connection_ui(
+            False,
+            "Modo simulación" if self.config_data.dry_run else "Desconectado",
+        )
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(SCHEDULER_TICK_MS, self._tick_scheduler)
+        if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
+            self.after(600, lambda: self._refresh_nightbot_async(force=True))
+        self.after(4500, lambda: self._check_updates_async(manual=False))
+
+        self.log("Aplicación lista. Busca canciones por nombre o explora Recomendaciones.")
+        if not self.config_data.channel or not self.config_data.oauth_token:
+            self.log("Tip: Configura el canal de tu amigo y tu token OAuth en ⚙️ Configuración.")
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        self.grid_columnconfigure(0, weight=13)
+        self.grid_columnconfigure(1, weight=10)
+        self.grid_rowconfigure(1, weight=1)
+
+        # Top header bar
+        header = ctk.CTkFrame(
+            self,
+            fg_color=HEADER_BG,
+            corner_radius=0,
+            height=60,
+            border_width=0,
+        )
+        header.grid(row=0, column=0, columnspan=2, sticky="ew")
+        header.grid_columnconfigure(2, weight=1)
+
+        brand_badge = ctk.CTkLabel(
+            header,
+            text="🎵",
+            width=34,
+            height=34,
+            corner_radius=9,
+            fg_color=TWITCH_PURPLE,
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=16),
+        )
+        brand_badge.grid(row=0, column=0, padx=(16, 10), pady=13)
+
+        brand_box = ctk.CTkFrame(header, fg_color="transparent")
+        brand_box.grid(row=0, column=1, pady=10, sticky="w")
+
+        ctk.CTkLabel(
+            brand_box,
+            text="Música para Nightbot",
+            font=self.f_brand,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            brand_box,
+            text=f"v{APP_VERSION}",
+            font=self.f_tiny,
+            fg_color=PILL_BG,
+            text_color=TEXT_MUTED,
+            corner_radius=6,
+            padx=6,
+            pady=2,
+        ).pack(side="left", padx=(8, 0))
+
+        self.channel_pill = ctk.CTkLabel(
+            brand_box,
+            text="",
+            font=self.f_bold_11,
+            fg_color=PILL_BG,
+            text_color=TWITCH_PURPLE,
+            corner_radius=8,
+            padx=8,
+            pady=2,
+        )
+        self.channel_pill.pack(side="left", padx=(8, 0))
+
+        # Hidden update banner button (shown automatically when a GitHub Release is available)
+        self.update_btn = ctk.CTkButton(
+            header,
+            text="⬇ Actualizar",
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            font=self.f_bold_11,
+            height=30,
+            width=128,
+            corner_radius=8,
+            command=self._open_update_dialog,
+        )
+
+        # Right side of header: status pill + connect button
+        self.status_badge = ctk.CTkLabel(
+            header,
+            text="● Desconectado",
+            fg_color=PILL_BG,
+            text_color=TEXT_MUTED,
+            font=self.f_bold_12,
+            corner_radius=12,
+            padx=12,
+            pady=5,
+        )
+        self.status_badge.grid(row=0, column=3, padx=8, pady=13, sticky="e")
+
+        self.connect_btn = ctk.CTkButton(
+            header,
+            text="Conectar a Twitch",
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            font=self.f_bold_12,
+            height=34,
+            width=148,
+            corner_radius=8,
+            command=self._toggle_connection,
+        )
+        self.connect_btn.grid(row=0, column=4, padx=(4, 16), pady=13, sticky="e")
+
+        # Subtle header bottom divider
+        ctk.CTkFrame(header, fg_color=CARD_BORDER, height=1, corner_radius=0).grid(
+            row=1, column=0, columnspan=5, sticky="ew"
+        )
+
+        # Left panel: Tabview (Search, Recommendations, Settings)
+        self.tabs = ctk.CTkTabview(
+            self,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=12,
+            segmented_button_fg_color=APP_BG,
+            segmented_button_unselected_color=APP_BG,
+            segmented_button_unselected_hover_color=ITEM_BG,
+            segmented_button_selected_color=TWITCH_PURPLE,
+            segmented_button_selected_hover_color=TWITCH_PURPLE_HOVER,
+        )
+        self.tabs.grid(row=1, column=0, padx=(14, 7), pady=12, sticky="nsew")
+
+        self.tab_search = self.tabs.add("🔍 Buscar canción")
+        self.tab_reco = self.tabs.add("✨ Recomendaciones")
+        self.tab_config = self.tabs.add("⚙️ Configuración")
+
+        self._build_search_tab()
+        self._build_reco_tab()
+        self._build_config_tab()
+
+        # Right panel: Unified Queue + Auto Controls + Collapsible Log
+        self.right_panel = ctk.CTkFrame(self, fg_color="transparent")
+        self.right_panel.grid(row=1, column=1, padx=(7, 14), pady=12, sticky="nsew")
+        self.right_panel.grid_columnconfigure(0, weight=1)
+        self.right_panel.grid_rowconfigure(0, weight=1)
+        self.right_panel.grid_rowconfigure(1, weight=0)
+        self.right_panel.grid_rowconfigure(2, weight=0)
+
+        self._build_queue_panel(self.right_panel)
+        self._build_controls_panel(self.right_panel)
+        self._build_log_panel(self.right_panel)
+
+    def _build_search_tab(self) -> None:
+        self.tab_search.grid_columnconfigure(0, weight=1)
+        self.tab_search.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            self.tab_search,
+            text="Escribe el nombre, artista, parte de la letra o pega un enlace/playlist de YouTube:",
+            font=self.f_reg_12,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        ).grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+
+        search_bar = ctk.CTkFrame(self.tab_search, fg_color="transparent")
+        search_bar.grid(row=1, column=0, padx=10, pady=(0, 8), sticky="ew")
+        search_bar.grid_columnconfigure(0, weight=1)
+
+        self.search_entry = ctk.CTkEntry(
+            search_bar,
+            placeholder_text="Ej: Soda Stereo De Musica Ligera  o  https://youtu.be/...",
+            height=40,
+            corner_radius=9,
+            fg_color=APP_BG,
+            border_color=CARD_BORDER,
+            font=self.f_reg_12,
+        )
+        self.search_entry.grid(row=0, column=0, padx=(0, 8), sticky="ew")
+        self.search_entry.bind("<Return>", lambda _e: self._on_search())
+
+        self.search_btn = ctk.CTkButton(
+            search_bar,
+            text="Buscar",
+            width=102,
+            height=40,
+            corner_radius=9,
+            font=self.f_bold_12,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._on_search,
+        )
+        self.search_btn.grid(row=0, column=1)
+
+        self.search_results_frame = ctk.CTkScrollableFrame(
+            self.tab_search,
+            fg_color=APP_BG,
+            corner_radius=10,
+            label_text="Resultados de YouTube",
+            label_fg_color=PANEL_BG,
+            label_font=self.f_bold_12,
+        )
+        self.search_results_frame.grid(row=2, column=0, padx=10, pady=(2, 10), sticky="nsew")
+        self.search_results_frame.grid_columnconfigure(0, weight=1)
+
+        self._show_placeholder(
+            self.search_results_frame,
+            "Busca una canción arriba para agregarla a tu cola con un clic.",
+        )
+
+    def _build_reco_tab(self) -> None:
+        self.tab_reco.grid_columnconfigure(0, weight=1)
+        self.tab_reco.grid_rowconfigure(3, weight=1)
+
+        prompt_row = ctk.CTkFrame(self.tab_reco, fg_color="transparent")
+        prompt_row.grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        prompt_row.grid_columnconfigure(0, weight=1)
+
+        self.reco_entry = ctk.CTkEntry(
+            prompt_row,
+            placeholder_text="¿Qué ambiente o artista buscas? Ej: parecido a Daft Punk, rock 2000s...",
+            height=38,
+            corner_radius=9,
+            fg_color=APP_BG,
+            border_color=CARD_BORDER,
+            font=self.f_reg_12,
+        )
+        self.reco_entry.grid(row=0, column=0, padx=(0, 8), sticky="ew")
+        self.reco_entry.bind("<Return>", lambda _e: self._on_recommend_prompt())
+
+        self.reco_btn = ctk.CTkButton(
+            prompt_row,
+            text="Recomendar",
+            width=112,
+            height=38,
+            corner_radius=9,
+            font=self.f_bold_12,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._on_recommend_prompt,
+        )
+        self.reco_btn.grid(row=0, column=1)
+
+        chips_frame = ctk.CTkFrame(
+            self.tab_reco,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        chips_frame.grid(row=1, column=0, padx=10, pady=(0, 6), sticky="ew")
+
+        preset_names = list(MOOD_PRESETS.keys())
+        cols = 5
+        for c in range(cols):
+            chips_frame.grid_columnconfigure(c, weight=1)
+
+        for idx, mood in enumerate(preset_names):
+            r, c = divmod(idx, cols)
+            ctk.CTkButton(
+                chips_frame,
+                text=mood,
+                height=28,
+                corner_radius=7,
+                font=self.f_reg_11,
+                fg_color=ITEM_BG,
+                hover_color=TWITCH_PURPLE,
+                command=lambda m=mood: self._fetch_mood_recommendations(m),
+            ).grid(row=r, column=c, padx=4, pady=4, sticky="ew")
+
+        action_row = ctk.CTkFrame(self.tab_reco, fg_color="transparent")
+        action_row.grid(row=2, column=0, padx=10, pady=(2, 6), sticky="ew")
+        action_row.grid_columnconfigure(0, weight=1)
+
+        self.similar_seed_btn = ctk.CTkButton(
+            action_row,
+            text="✨ Similares a lo que suena / última canción",
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            font=self.f_bold_12,
+            height=33,
+            corner_radius=8,
+            command=self._recommend_from_current_seed,
+        )
+        self.similar_seed_btn.grid(row=0, column=0, padx=(0, 8), sticky="ew")
+
+        self.add_all_reco_btn = ctk.CTkButton(
+            action_row,
+            text="+ Agregar todas",
+            width=136,
+            height=33,
+            corner_radius=8,
+            font=self.f_bold_12,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            state="disabled",
+            command=self._add_all_recommendations,
+        )
+        self.add_all_reco_btn.grid(row=0, column=1)
+
+        self.reco_results_frame = ctk.CTkScrollableFrame(
+            self.tab_reco,
+            fg_color=APP_BG,
+            corner_radius=10,
+            label_text="Canciones recomendadas (versión de estudio)",
+            label_fg_color=PANEL_BG,
+            label_font=self.f_bold_12,
+        )
+        self.reco_results_frame.grid(row=3, column=0, padx=10, pady=(2, 10), sticky="nsew")
+        self.reco_results_frame.grid_columnconfigure(0, weight=1)
+
+        self._show_placeholder(
+            self.reco_results_frame,
+            "Elige un estilo arriba, escribe un artista/ambiente o pulsa '✨ Similares' en cualquier canción.",
+        )
+
+    def _build_config_tab(self) -> None:
+        scroll = ctk.CTkScrollableFrame(self.tab_config, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=6, pady=6)
+        scroll.grid_columnconfigure(1, weight=1)
+
+        row = 0
+
+        def add_label(text: str) -> None:
+            nonlocal row
+            ctk.CTkLabel(scroll, text=text, font=self.f_reg_12, anchor="w").grid(
+                row=row, column=0, padx=(10, 12), pady=6, sticky="w"
+            )
+
+        def mk_entry(parent: ctk.CTkBaseClass, placeholder: str, show: str = "") -> ctk.CTkEntry:
+            return ctk.CTkEntry(
+                parent,
+                placeholder_text=placeholder,
+                show=show,
+                height=34,
+                corner_radius=8,
+                fg_color=APP_BG,
+                border_color=CARD_BORDER,
+                font=self.f_reg_12,
+            )
+
+        add_label("Canal de tu amigo (Twitch):")
+        self.cfg_channel = mk_entry(scroll, "ej: prynz77mx")
+        self.cfg_channel.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        add_label("Tu usuario de Twitch:")
+        self.cfg_username = mk_entry(scroll, "ej: tu_usuario")
+        self.cfg_username.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        add_label("Token OAuth de chat:")
+        token_box = ctk.CTkFrame(scroll, fg_color="transparent")
+        token_box.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        token_box.grid_columnconfigure(0, weight=1)
+
+        self.cfg_token = mk_entry(token_box, "oauth:xxxxxxxx...", show="*")
+        self.cfg_token.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        self._token_visible = False
+        self.toggle_token_btn = ctk.CTkButton(
+            token_box,
+            text="Ver",
+            width=54,
+            height=34,
+            corner_radius=8,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._toggle_token_visibility,
+        )
+        self.toggle_token_btn.grid(row=0, column=1, padx=(0, 6))
+
+        ctk.CTkButton(
+            token_box,
+            text="¿Cómo obtener?",
+            width=120,
+            height=34,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=self._show_token_help,
+        ).grid(row=0, column=2)
+        row += 1
+
+        add_label("Comando del bot:")
+        self.cfg_command = mk_entry(scroll, "!songs request")
+        self.cfg_command.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        add_label("Intervalo automático (seg):")
+        self.cfg_interval = mk_entry(scroll, "180 (3 minutos)")
+        self.cfg_interval.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        add_label("Reintento si cola llena (seg):")
+        self.cfg_retry = mk_entry(scroll, "45")
+        self.cfg_retry.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        add_label("Duración máx. sugerida (min):")
+        self.cfg_max_dur = mk_entry(scroll, "8")
+        self.cfg_max_dur.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        row += 1
+
+        # Options card
+        opts_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        opts_card.grid(row=row, column=0, columnspan=2, padx=10, pady=(10, 10), sticky="ew")
+        row += 1
+
+        self.cfg_dry_run = ctk.CTkSwitch(
+            opts_card,
+            text="Modo simulación (prueba tiempos y cola sin mandar mensajes a Twitch)",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_dry_run.pack(anchor="w", padx=12, pady=(10, 6))
+
+        self.cfg_auto_dj = ctk.CTkSwitch(
+            opts_card,
+            text="Auto-DJ: si la cola queda vacía, espera 10 seg y pide 1 sugerencia (tus canciones tienen prioridad)",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_auto_dj.pack(anchor="w", padx=12, pady=6)
+
+        self.cfg_sync_nightbot = ctk.CTkSwitch(
+            opts_card,
+            text="Sincronizar con cola de Nightbot (Auto-DJ solo actúa si su cola llega a 0)",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_sync_nightbot.pack(anchor="w", padx=12, pady=6)
+
+        self.cfg_avoid_live = ctk.CTkSwitch(
+            opts_card,
+            text="Evitar versiones en vivo / conciertos (prioriza versiones grabadas de estudio)",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_avoid_live.pack(anchor="w", padx=12, pady=(6, 10))
+
+        btn_bar = ctk.CTkFrame(scroll, fg_color="transparent")
+        btn_bar.grid(row=row, column=0, columnspan=2, padx=10, pady=(4, 12), sticky="ew")
+        btn_bar.grid_columnconfigure(0, weight=2)
+        btn_bar.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkButton(
+            btn_bar,
+            text="💾 Guardar configuración",
+            height=40,
+            corner_radius=9,
+            font=self.f_bold_13,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._save_config_from_form,
+        ).grid(row=0, column=0, padx=(0, 8), sticky="ew")
+
+        self.check_update_btn = ctk.CTkButton(
+            btn_bar,
+            text=f"🔄 Buscar actualizaciones (v{APP_VERSION})",
+            height=40,
+            corner_radius=9,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: self._check_updates_async(manual=True),
+        )
+        self.check_update_btn.grid(row=0, column=1, sticky="ew")
+
+    def _build_queue_panel(self, parent: ctk.CTkFrame) -> None:
+        container = ctk.CTkFrame(
+            parent,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=12,
+        )
+        container.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
+        container.grid_columnconfigure(0, weight=1)
+        container.grid_rowconfigure(2, weight=1)
+
+        # Row 0: Unified title + Nightbot refresh/web icon buttons
+        top = ctk.CTkFrame(container, fg_color="transparent")
+        top.grid(row=0, column=0, padx=12, pady=(10, 2), sticky="ew")
+        top.grid_columnconfigure(0, weight=1)
+
+        self.queue_title_lbl = ctk.CTkLabel(
+            top,
+            text="📋 Cola de reproducción",
+            font=self.f_h2,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        )
+        self.queue_title_lbl.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            top,
+            text="🔄",
+            width=30,
+            height=26,
+            corner_radius=7,
+            font=self.f_reg_12,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._refresh_nightbot_async(force=True, announce=True),
+        ).grid(row=0, column=1, padx=2)
+
+        ctk.CTkButton(
+            top,
+            text="🌐",
+            width=30,
+            height=26,
+            corner_radius=7,
+            font=self.f_reg_12,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=self._open_nightbot_web,
+        ).grid(row=0, column=2, padx=(2, 0))
+
+        # Row 1: Nightbot sync status + local queue action buttons
+        sub = ctk.CTkFrame(container, fg_color="transparent")
+        sub.grid(row=1, column=0, padx=12, pady=(0, 6), sticky="ew")
+        sub.grid_columnconfigure(0, weight=1)
+
+        self.stream_status_lbl = ctk.CTkLabel(
+            sub,
+            text="Nightbot: esperando canal...",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.stream_status_lbl.grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(
+            sub,
+            text=".txt",
+            width=42,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._import_txt,
+        ).grid(row=0, column=1, padx=2)
+
+        ctk.CTkButton(
+            sub,
+            text="Mezclar",
+            width=58,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._shuffle_queue,
+        ).grid(row=0, column=2, padx=2)
+
+        ctk.CTkButton(
+            sub,
+            text="Limpiar",
+            width=56,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color="#4C2026",
+            hover_color=DANGER_RED,
+            command=self._clear_queue,
+        ).grid(row=0, column=3, padx=(2, 0))
+
+        self.queue_scroll = ctk.CTkScrollableFrame(
+            container,
+            fg_color=APP_BG,
+            corner_radius=9,
+        )
+        self.queue_scroll.grid(row=2, column=0, padx=10, pady=(0, 10), sticky="nsew")
+        self.queue_scroll.grid_columnconfigure(0, weight=1)
+
+    def _build_controls_panel(self, parent: ctk.CTkFrame) -> None:
+        card = ctk.CTkFrame(
+            parent,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=12,
+        )
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_columnconfigure(1, weight=1)
+
+        timer_wrap = ctk.CTkFrame(card, fg_color=APP_BG, corner_radius=8)
+        timer_wrap.grid(row=0, column=0, columnspan=2, padx=10, pady=(10, 8), sticky="ew")
+        timer_wrap.grid_columnconfigure(0, weight=1)
+
+        self.timer_lbl = ctk.CTkLabel(
+            timer_wrap,
+            text="Automático detenido",
+            font=self.f_bold_12,
+            text_color=TEXT_MUTED,
+        )
+        self.timer_lbl.grid(row=0, column=0, padx=10, pady=7)
+
+        self.auto_btn = ctk.CTkButton(
+            card,
+            text="▶ Iniciar automático",
+            height=40,
+            corner_radius=9,
+            font=self.f_bold_13,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._toggle_auto,
+        )
+        self.auto_btn.grid(row=1, column=0, padx=(10, 5), pady=(0, 10), sticky="ew")
+
+        self.send_now_btn = ctk.CTkButton(
+            card,
+            text="⏭ Pedir siguiente ahora",
+            height=40,
+            corner_radius=9,
+            font=self.f_bold_12,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._send_next_now,
+        )
+        self.send_now_btn.grid(row=1, column=1, padx=(5, 10), pady=(0, 10), sticky="ew")
+
+    def _build_log_panel(self, parent: ctk.CTkFrame) -> None:
+        self._log_collapsed = True
+        self.log_card = ctk.CTkFrame(
+            parent,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=12,
+        )
+        self.log_card.grid(row=2, column=0, sticky="ew")
+        self.log_card.grid_columnconfigure(0, weight=1)
+        self.log_card.grid_rowconfigure(1, weight=1)
+
+        header = ctk.CTkFrame(self.log_card, fg_color="transparent")
+        header.grid(row=0, column=0, padx=10, pady=7, sticky="ew")
+        header.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            header,
+            text="📜 Registro",
+            font=self.f_bold_12,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=0, padx=(2, 8), sticky="w")
+
+        self.log_preview_lbl = ctk.CTkLabel(
+            header,
+            text="",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.log_preview_lbl.grid(row=0, column=1, padx=(0, 6), sticky="ew")
+
+        self.log_toggle_btn = ctk.CTkButton(
+            header,
+            text="▲ Mostrar",
+            width=84,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=self._toggle_log_panel,
+        )
+        self.log_toggle_btn.grid(row=0, column=2, sticky="e")
+
+        self.log_box = ctk.CTkTextbox(
+            self.log_card,
+            state="disabled",
+            wrap="word",
+            fg_color=APP_BG,
+            font=self.f_reg_11,
+            corner_radius=8,
+        )
+        self.log_box.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="nsew")
+        self.log_box.grid_remove()
+
+    def _toggle_log_panel(self) -> None:
+        self._log_collapsed = not self._log_collapsed
+        if self._log_collapsed:
+            self.log_box.grid_remove()
+            self.log_card.grid_configure(sticky="ew")
+            self.right_panel.grid_rowconfigure(0, weight=1)
+            self.right_panel.grid_rowconfigure(2, weight=0)
+            self.log_toggle_btn.configure(text="▲ Mostrar")
+        else:
+            self.log_box.grid()
+            self.log_card.grid_configure(sticky="nsew")
+            self.right_panel.grid_rowconfigure(0, weight=3)
+            self.right_panel.grid_rowconfigure(2, weight=2)
+            self.log_toggle_btn.configure(text="▼ Minimizar")
+            self.log_box.see("end")
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _set_timer_display(self, text: str, color: str) -> None:
+        key = (text, color)
+        if key == self._last_timer_display:
+            return
+        self._last_timer_display = key
+        self.timer_lbl.configure(text=text, text_color=color)
+
+    def _update_channel_pill(self) -> None:
+        ch = self.config_data.normalized_channel()
+        if ch:
+            self.channel_pill.configure(text=f"#{ch}")
+            self.channel_pill.pack(side="left", padx=(10, 0))
+        else:
+            self.channel_pill.pack_forget()
+
+    def _record_history(self, video_id: str) -> None:
+        if not video_id or video_id in self.history_ids:
+            return
+        if len(self._history_deque) == MAX_HISTORY_IDS:
+            oldest = self._history_deque.popleft()
+            self.history_ids.discard(oldest)
+        self._history_deque.append(video_id)
+        self.history_ids.add(video_id)
+
+    def log(self, message: str) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        self.log_box.configure(state="normal")
+        self.log_box.insert("end", f"[{ts}] {message}\n")
+        self._log_line_count += 1
+        if self._log_line_count > MAX_LOG_LINES:
+            self.log_box.delete("1.0", "2.0")
+            self._log_line_count = MAX_LOG_LINES
+        if not self._log_collapsed:
+            self.log_box.see("end")
+        self.log_box.configure(state="disabled")
+        short = message if len(message) <= 44 else message[:41] + "..."
+        self.log_preview_lbl.configure(text=short)
+
+    @staticmethod
+    def _clear_frame(frame: ctk.CTkScrollableFrame) -> None:
+        for widget in frame.winfo_children():
+            widget.destroy()
+
+    def _show_placeholder(self, frame: ctk.CTkScrollableFrame, text: str) -> None:
+        self._clear_frame(frame)
+        ctk.CTkLabel(
+            frame,
+            text=text,
+            font=self.f_reg_12,
+            text_color=TEXT_MUTED,
+            wraplength=440,
+            justify="center",
+        ).grid(row=0, column=0, padx=16, pady=26)
+
+    def _all_known_ids(self) -> set[str]:
+        ids = self.history_ids | {s.video_id for s in self.queue}
+        if self.stream_queue_state is not None:
+            ids |= self.stream_queue_state.all_video_ids()
+        return ids
+
+    def _max_duration_seconds(self) -> int:
+        return max(60, int(self.config_data.max_song_duration_minutes) * 60)
+
+    # ------------------------------------------------------------------
+    # Config Form
+    # ------------------------------------------------------------------
+    def _load_config_into_form(self) -> None:
+        self.cfg_channel.delete(0, "end")
+        self.cfg_channel.insert(0, self.config_data.channel)
+
+        self.cfg_username.delete(0, "end")
+        self.cfg_username.insert(0, self.config_data.username)
+
+        self.cfg_token.delete(0, "end")
+        self.cfg_token.insert(0, self.config_data.oauth_token)
+
+        self.cfg_command.delete(0, "end")
+        self.cfg_command.insert(0, self.config_data.command_prefix or "!songs request")
+
+        self.cfg_interval.delete(0, "end")
+        self.cfg_interval.insert(0, str(self.config_data.interval_seconds))
+
+        self.cfg_retry.delete(0, "end")
+        self.cfg_retry.insert(0, str(self.config_data.retry_delay_seconds))
+
+        self.cfg_max_dur.delete(0, "end")
+        self.cfg_max_dur.insert(0, str(self.config_data.max_song_duration_minutes))
+
+        (self.cfg_dry_run.select if self.config_data.dry_run else self.cfg_dry_run.deselect)()
+        (self.cfg_auto_dj.select if self.config_data.auto_dj else self.cfg_auto_dj.deselect)()
+        (
+            self.cfg_sync_nightbot.select
+            if self.config_data.sync_nightbot_queue
+            else self.cfg_sync_nightbot.deselect
+        )()
+        (
+            self.cfg_avoid_live.select
+            if self.config_data.avoid_live_versions
+            else self.cfg_avoid_live.deselect
+        )()
+
+    def _save_config_from_form(self) -> None:
+        try:
+            interval = max(15, int(self.cfg_interval.get().strip() or "180"))
+            retry = max(10, int(self.cfg_retry.get().strip() or "45"))
+            max_dur = max(2, int(self.cfg_max_dur.get().strip() or "8"))
+        except ValueError:
+            messagebox.showerror(
+                "Valores inválidos",
+                "Intervalo, reintento y duración máxima deben ser números enteros.",
+            )
+            return
+
+        self.config_data.channel = self.cfg_channel.get().strip().lstrip("#")
+        self.config_data.username = self.cfg_username.get().strip().lstrip("@")
+        self.config_data.oauth_token = self.cfg_token.get().strip()
+        self.config_data.command_prefix = self.cfg_command.get().strip() or "!songs request"
+        self.config_data.interval_seconds = interval
+        self.config_data.retry_delay_seconds = retry
+        self.config_data.max_song_duration_minutes = max_dur
+        self.config_data.dry_run = bool(self.cfg_dry_run.get())
+        self.config_data.auto_dj = bool(self.cfg_auto_dj.get())
+        self.config_data.sync_nightbot_queue = bool(self.cfg_sync_nightbot.get())
+        self.config_data.avoid_live_versions = bool(self.cfg_avoid_live.get())
+
+        save_config(self.config_data)
+        self._update_channel_pill()
+        self.log("Configuración guardada.")
+        self._refresh_queue_ui(force=True)
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self._update_connection_ui(False, "Modo simulación")
+        elif not self.irc.is_connected:
+            self._update_connection_ui(False, "Desconectado")
+        if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
+            self._refresh_nightbot_async(force=True)
+
+    def _toggle_token_visibility(self) -> None:
+        self._token_visible = not self._token_visible
+        self.cfg_token.configure(show="" if self._token_visible else "*")
+        self.toggle_token_btn.configure(text="Ocultar" if self._token_visible else "Ver")
+
+    def _show_token_help(self) -> None:
+        win = ctk.CTkToplevel(self)
+        win.title("Cómo obtener tu token OAuth de Twitch")
+        win.geometry("540x360")
+        win.configure(fg_color=APP_BG)
+        win.transient(self)
+        win.grab_set()
+
+        text = (
+            "Para enviar comandos al chat de Twitch desde tu cuenta de forma oficial y segura:\n\n"
+            "1. Abre twitchtokengenerator.com o usa Twitch CLI.\n"
+            "2. Elige 'Custom Scope Token' y activa SOLO estos dos permisos:\n"
+            "   • chat:read\n"
+            "   • chat:edit\n"
+            "3. Inicia sesión con tu cuenta de Twitch y autoriza.\n"
+            "4. Copia el 'Access Token' generado y pégalo en el campo 'Token OAuth de chat'.\n"
+            "   (La app agregará el prefijo 'oauth:' automáticamente si no lo incluye).\n\n"
+            "Seguridad:\n"
+            "• Nunca compartas tu token ni subas config.json a internet.\n"
+            "• Puedes revocar el token cuando quieras desde Configuración -> Conexiones en Twitch."
+        )
+
+        box = ctk.CTkTextbox(win, wrap="word", font=self.f_reg_12, fg_color=PANEL_BG)
+        box.pack(fill="both", expand=True, padx=16, pady=(16, 10))
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+
+        btn_row = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(0, 14))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Abrir twitchtokengenerator.com",
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            font=self.f_bold_12,
+            command=lambda: webbrowser.open("https://twitchtokengenerator.com/"),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btn_row,
+            text="Cerrar",
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            font=self.f_reg_12,
+            command=win.destroy,
+        ).pack(side="right")
+
+    # ------------------------------------------------------------------
+    # Twitch Connection
+    # ------------------------------------------------------------------
+    def _update_connection_ui(self, connected: bool, status_text: str) -> None:
+        if connected:
+            self.status_badge.configure(
+                text=f"● {status_text}",
+                text_color=SUCCESS_GREEN,
+                fg_color="#12281D",
+            )
+            self.connect_btn.configure(text="Desconectar", fg_color="#5A242B", hover_color=DANGER_RED)
+        elif self.config_data.dry_run:
+            self.status_badge.configure(
+                text="● Modo simulación",
+                text_color=WARN_AMBER,
+                fg_color="#2A2112",
+            )
+            self.connect_btn.configure(
+                text="Conectar a Twitch",
+                fg_color=TWITCH_PURPLE,
+                hover_color=TWITCH_PURPLE_HOVER,
+            )
+        else:
+            self.status_badge.configure(
+                text=f"● {status_text}",
+                text_color=TEXT_MUTED,
+                fg_color=PILL_BG,
+            )
+            self.connect_btn.configure(
+                text="Conectar a Twitch",
+                fg_color=TWITCH_PURPLE,
+                hover_color=TWITCH_PURPLE_HOVER,
+            )
+
+    def _toggle_connection(self) -> None:
+        if self.irc.is_connected:
+            self.irc.disconnect()
+            return
+
+        self._save_config_from_form()
+
+        if (
+            not self.config_data.normalized_channel()
+            or not self.config_data.normalized_username()
+            or not self.config_data.normalized_token()
+        ):
+            self.tabs.set("⚙️ Configuración")
+            messagebox.showwarning(
+                "Datos incompletos",
+                "Completa el canal de tu amigo, tu usuario de Twitch y tu token OAuth en ⚙️ Configuración.",
+            )
+            return
+
+        self.connect_btn.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                self.irc.connect(
+                    username=self.config_data.username,
+                    oauth_token=self.config_data.oauth_token,
+                    channel=self.config_data.channel,
+                    bot_usernames=self.config_data.bot_usernames,
+                )
+            except Exception as exc:
+                self.after(0, self.log, f"Error al conectar: {exc}")
+                self.after(0, self._update_connection_ui, False, "Error de conexión")
+                self.after(0, lambda e=exc: messagebox.showerror("Error de conexión", str(e)))
+            finally:
+                self.after(0, lambda: self.connect_btn.configure(state="normal"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # YouTube Search & Recommendations
+    # ------------------------------------------------------------------
+    def _on_search(self) -> None:
+        query = self.search_entry.get().strip()
+        if not query:
+            return
+
+        self.search_btn.configure(state="disabled", text="Buscando...")
+        self._show_placeholder(self.search_results_frame, f"Buscando '{query}' en YouTube...")
+
+        def worker() -> None:
+            try:
+                results = self.yt.search_or_load(
+                    query,
+                    limit=10,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                )
+                self.after(0, self._render_song_list, self.search_results_frame, results)
+            except Exception as exc:
+                self.after(0, self._show_placeholder, self.search_results_frame, f"Error buscando: {exc}")
+                self.after(0, self.log, f"Error en búsqueda de YouTube: {exc}")
+            finally:
+                self.after(0, lambda: self.search_btn.configure(state="normal", text="Buscar"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_recommend_prompt(self) -> None:
+        prompt = self.reco_entry.get().strip()
+        if not prompt:
+            self._recommend_from_current_seed()
+            return
+        self._fetch_mood_recommendations(prompt)
+
+    def _fetch_mood_recommendations(self, mood_or_prompt: str) -> None:
+        self.reco_btn.configure(state="disabled", text="Buscando...")
+        self.add_all_reco_btn.configure(state="disabled")
+        self._show_placeholder(self.reco_results_frame, f"Buscando recomendaciones para '{mood_or_prompt}'...")
+
+        excludes = self._all_known_ids()
+
+        def worker() -> None:
+            try:
+                songs = self.yt.recommend_by_mood(
+                    mood_or_prompt,
+                    limit=10,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    exclude_ids=excludes,
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                )
+                self.after(0, self._display_recommendations, songs, f"Recomendaciones: {mood_or_prompt}")
+            except Exception as exc:
+                self.after(0, self._show_placeholder, self.reco_results_frame, f"Error: {exc}")
+                self.after(0, self.log, f"Error obteniendo recomendaciones: {exc}")
+            finally:
+                self.after(0, lambda: self.reco_btn.configure(state="normal", text="Recomendar"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _recommend_from_current_seed(self) -> None:
+        seed: SongItem | None = None
+        if (
+            self.stream_queue_state is not None
+            and self.stream_queue_state.current_song is not None
+            and self.stream_queue_state.current_song.provider == "youtube"
+            and self.stream_queue_state.current_song.video_id
+        ):
+            seed = self.stream_queue_state.current_song.to_song_item()
+        elif self.last_sent_song is not None:
+            seed = self.last_sent_song
+        elif self.queue:
+            seed = self.queue[0]
+
+        if seed is None:
+            self._fetch_mood_recommendations("Sorpréndeme")
+            return
+        self._fetch_similar_to_song(seed)
+
+    def _fetch_similar_to_song(self, seed_song: SongItem) -> None:
+        self.tabs.set("✨ Recomendaciones")
+        self.add_all_reco_btn.configure(state="disabled")
+        self._show_placeholder(
+            self.reco_results_frame,
+            f"Buscando canciones similares a:\n'{seed_song.title}'...",
+        )
+
+        excludes = self._all_known_ids()
+
+        def worker() -> None:
+            try:
+                songs = self.yt.recommend_similar(
+                    seed_song,
+                    limit=10,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    exclude_ids=excludes,
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                )
+                self.after(0, self._display_recommendations, songs, f"Similares a: {seed_song.title[:42]}")
+            except Exception as exc:
+                self.after(0, self._show_placeholder, self.reco_results_frame, f"Error: {exc}")
+                self.after(0, self.log, f"Error buscando similares: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _display_recommendations(self, songs: list[SongItem], header_label: str) -> None:
+        self.current_recommendations = songs
+        self.reco_results_frame.configure(label_text=header_label)
+        self._render_song_list(self.reco_results_frame, songs)
+        if songs:
+            self.add_all_reco_btn.configure(state="normal", text=f"+ Agregar todas ({len(songs)})")
+        else:
+            self.add_all_reco_btn.configure(state="disabled", text="+ Agregar todas")
+
+    def _render_song_list(
+        self,
+        container: ctk.CTkScrollableFrame,
+        songs: list[SongItem],
+    ) -> None:
+        self._clear_frame(container)
+        if not songs:
+            self._show_placeholder(container, "No se encontraron canciones. Prueba con otro nombre o artista.")
+            return
+
+        for idx, song in enumerate(songs):
+            row_card = ctk.CTkFrame(
+                container,
+                fg_color=ITEM_BG,
+                border_width=1,
+                border_color=CARD_BORDER,
+                corner_radius=9,
+            )
+            row_card.grid(row=idx, column=0, padx=3, pady=4, sticky="ew")
+            row_card.grid_columnconfigure(0, weight=1)
+
+            info_frame = ctk.CTkFrame(row_card, fg_color="transparent")
+            info_frame.grid(row=0, column=0, padx=(11, 6), pady=8, sticky="ew")
+
+            ctk.CTkLabel(
+                info_frame,
+                text=song.title,
+                font=self.f_bold_12,
+                text_color=TEXT_PRIMARY,
+                anchor="w",
+                justify="left",
+                wraplength=340,
+            ).pack(fill="x")
+
+            meta_row = ctk.CTkFrame(info_frame, fg_color="transparent")
+            meta_row.pack(fill="x", pady=(3, 0))
+
+            ctk.CTkLabel(
+                meta_row,
+                text=song.formatted_duration(),
+                font=self.f_tiny,
+                fg_color=APP_BG,
+                text_color=TWITCH_PURPLE,
+                corner_radius=5,
+                padx=6,
+                pady=1,
+            ).pack(side="left", padx=(0, 6))
+
+            ctk.CTkLabel(
+                meta_row,
+                text=song.channel or "YouTube",
+                font=self.f_reg_11,
+                text_color=TEXT_MUTED,
+                anchor="w",
+            ).pack(side="left")
+
+            btn_col = ctk.CTkFrame(row_card, fg_color="transparent")
+            btn_col.grid(row=0, column=1, padx=(4, 10), pady=6, sticky="e")
+
+            ctk.CTkButton(
+                btn_col,
+                text="+ Cola",
+                width=72,
+                height=30,
+                corner_radius=7,
+                font=self.f_bold_11,
+                fg_color=TWITCH_PURPLE,
+                hover_color=TWITCH_PURPLE_HOVER,
+                command=lambda s=song: self._add_to_queue(s),
+            ).pack(side="left", padx=(0, 5))
+
+            ctk.CTkButton(
+                btn_col,
+                text="✨ Similares",
+                width=88,
+                height=30,
+                corner_radius=7,
+                font=self.f_reg_11,
+                fg_color=BTN_SECONDARY,
+                hover_color=TWITCH_PURPLE,
+                command=lambda s=song: self._fetch_similar_to_song(s),
+            ).pack(side="left")
+
+    # ------------------------------------------------------------------
+    # Nightbot Stream Queue Sync
+    # ------------------------------------------------------------------
+    def _open_nightbot_web(self) -> None:
+        channel = self.config_data.normalized_channel() or self.cfg_channel.get().strip().lstrip("#")
+        if not channel:
+            messagebox.showinfo("Sin canal", "Configura primero el canal de tu amigo en ⚙️ Configuración.")
+            return
+        webbrowser.open(self.nightbot.public_url(channel))
+
+    def _refresh_nightbot_async(self, force: bool = False, announce: bool = False) -> None:
+        channel = self.config_data.normalized_channel()
+        if not channel:
+            self.stream_status_lbl.configure(
+                text="Nightbot: configura el canal en ⚙️",
+                text_color=TEXT_MUTED,
+            )
+            return
+        if self._nightbot_fetching and not force:
+            return
+
+        self._nightbot_fetching = True
+        self._last_nightbot_poll = time.time()
+
+        def worker() -> None:
+            try:
+                state = self.nightbot.fetch_queue(channel)
+                self.after(0, self._apply_nightbot_state, state, announce)
+            except Exception as exc:
+                self.after(0, self._handle_nightbot_error, str(exc), announce)
+            finally:
+                self.after(0, lambda: setattr(self, "_nightbot_fetching", False))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_nightbot_error(self, error_text: str, announce: bool) -> None:
+        self.stream_status_lbl.configure(
+            text=f"Nightbot: sin conexión ({error_text[:34]})",
+            text_color=DANGER_RED,
+        )
+        if announce or error_text != self._nightbot_last_error:
+            self._nightbot_last_error = error_text
+            self.log(f"⚠️ No se pudo leer la cola de Nightbot: {error_text}")
+
+    def _apply_nightbot_state(self, state: NightbotQueueState, announce: bool = False) -> None:
+        self._nightbot_last_error = ""
+        self.stream_queue_state = state
+        ts = datetime.datetime.fromtimestamp(state.fetched_at).strftime("%H:%M:%S")
+        if state.requests_enabled:
+            self.stream_status_lbl.configure(
+                text=f"● Nightbot #{state.channel_name} • {ts}",
+                text_color=SUCCESS_GREEN,
+            )
+        else:
+            self.stream_status_lbl.configure(
+                text=f"● Nightbot #{state.channel_name} (off) • {ts}",
+                text_color=WARN_AMBER,
+            )
+        self._refresh_queue_ui()
+        if announce:
+            self.log(
+                f"📻 Cola de Nightbot (#{state.channel_name}) actualizada: {len(state.upcoming)} en espera."
+            )
+
+    def _clear_pending_auto_dj_song(self) -> bool:
+        if any(s.is_auto_dj for s in self.queue):
+            self.queue = [s for s in self.queue if not s.is_auto_dj]
+            self._save_queue()
+            self._refresh_queue_ui()
+            return True
+        return False
+
+    # ------------------------------------------------------------------
+    # Queue Management
+    # ------------------------------------------------------------------
+    def _add_to_queue(self, song: SongItem, silent: bool = False, from_auto_dj: bool = False) -> bool:
+        if from_auto_dj:
+            if self.queue:
+                return False
+            auto_song = SongItem(
+                video_id=song.video_id,
+                title=song.title,
+                channel=song.channel,
+                duration=song.duration,
+                url=song.url,
+                is_auto_dj=True,
+            )
+            self.queue.append(auto_song)
+            self._save_queue()
+            self._refresh_queue_ui()
+            return True
+
+        # User-added song always cancels any pending Auto-DJ fetch and replaces Auto-DJ fallback
+        self._auto_dj_token += 1
+        self._auto_dj_send_at = None
+        had_auto_dj = any(s.is_auto_dj for s in self.queue)
+        if had_auto_dj:
+            self.queue = [s for s in self.queue if not s.is_auto_dj]
+
+        if any(s.video_id == song.video_id for s in self.queue):
+            if had_auto_dj:
+                self._save_queue()
+                self._refresh_queue_ui()
+            if not silent:
+                self.log(f"'{song.title}' ya está en la cola.")
+            return False
+
+        user_song = SongItem(
+            video_id=song.video_id,
+            title=song.title,
+            channel=song.channel,
+            duration=song.duration,
+            url=song.url,
+            is_auto_dj=False,
+        )
+        self.queue.append(user_song)
+        self._save_queue()
+        self._refresh_queue_ui()
+        if not silent:
+            if had_auto_dj:
+                self.log(f"⭐ Prioridad para tu canción (reemplazó Auto-DJ): {song.title} ({song.formatted_duration()})")
+            else:
+                self.log(f"Agregada a la cola: {song.title} ({song.formatted_duration()})")
+        return True
+
+    def _add_all_recommendations(self) -> None:
+        added = 0
+        for song in self.current_recommendations:
+            if self._add_to_queue(song, silent=True):
+                added += 1
+        self.log(f"Se agregaron {added} canciones recomendadas a la cola.")
+
+    def _remove_from_queue(self, index: int) -> None:
+        if 0 <= index < len(self.queue):
+            removed = self.queue.pop(index)
+            self._save_queue()
+            self._refresh_queue_ui()
+            self.log(f"Quitada de la cola: {removed.title}")
+
+    def _move_in_queue(self, index: int, delta: int) -> None:
+        target = index + delta
+        if 0 <= index < len(self.queue) and 0 <= target < len(self.queue):
+            self.queue[index], self.queue[target] = self.queue[target], self.queue[index]
+            self._save_queue()
+            self._refresh_queue_ui()
+
+    def _shuffle_queue(self) -> None:
+        if len(self.queue) > 1:
+            random.shuffle(self.queue)
+            self._save_queue()
+            self._refresh_queue_ui()
+            self.log("Cola mezclada aleatoriamente.")
+
+    def _clear_queue(self) -> None:
+        if not self.queue:
+            return
+        if messagebox.askyesno(
+            "Limpiar cola",
+            f"¿Seguro que quieres quitar tus {len(self.queue)} canciones pendientes?",
+        ):
+            self.queue.clear()
+            self._save_queue()
+            self._refresh_queue_ui()
+            self.log("Cola local vaciada.")
+
+    def _import_txt(self) -> None:
+        file_path = filedialog.askopenfilename(
+            title="Importar lista de canciones (.txt)",
+            filetypes=[("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")],
+        )
+        if not file_path:
+            return
+
+        lines = [
+            line.strip()
+            for line in Path(file_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        if not lines:
+            self.log("El archivo está vacío.")
+            return
+
+        self.log(f"Importando {len(lines)} entradas desde {Path(file_path).name}...")
+
+        def worker() -> None:
+            added = 0
+            for entry in lines:
+                try:
+                    found = self.yt.search_or_load(
+                        entry,
+                        limit=1,
+                        max_duration_seconds=self._max_duration_seconds(),
+                        avoid_live_versions=self.config_data.avoid_live_versions,
+                    )
+                    if found:
+                        for song in found:
+                            self.after(0, self._add_to_queue, song, True)
+                            added += 1
+                except Exception as exc:
+                    self.after(0, self.log, f"No se pudo importar '{entry}': {exc}")
+            self.after(0, self.log, f"Importación terminada: {added} canciones agregadas.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _save_queue(self) -> None:
+        save_queue_backup([s.to_dict() for s in self.queue])
+
+    def _refresh_queue_ui(self, force: bool = False) -> None:
+        nb = self.stream_queue_state if self.config_data.sync_nightbot_queue else None
+        nb_current = nb.current_song if nb else None
+        nb_upcoming = nb.upcoming if nb else []
+
+        sig = (
+            nb_current.video_id if nb_current else None,
+            tuple(t.video_id for t in nb_upcoming),
+            tuple((s.video_id, s.is_auto_dj) for s in self.queue),
+            bool(self.config_data.auto_dj),
+            bool(self.config_data.sync_nightbot_queue),
+        )
+        total_upcoming = len(nb_upcoming) + len(self.queue)
+        self.queue_title_lbl.configure(
+            text=f"📋 Cola ({total_upcoming})"
+            if not nb
+            else f"📋 Cola (Stream: {len(nb_upcoming)} • Tuyas: {len(self.queue)})"
+        )
+        if not force and sig == self._last_queue_render_sig:
+            return
+        self._last_queue_render_sig = sig
+
+        self._clear_frame(self.queue_scroll)
+
+        if not nb_current and not nb_upcoming and not self.queue:
+            self._show_placeholder(
+                self.queue_scroll,
+                "La cola está vacía.\nBusca canciones o agrega recomendaciones.",
+            )
+            return
+
+        row_idx = 0
+
+        # 1. TOP: Currently playing on Nightbot
+        if nb_current is not None:
+            now_card = ctk.CTkFrame(
+                self.queue_scroll,
+                fg_color=NOW_PLAYING_BG,
+                border_width=1,
+                border_color=TWITCH_PURPLE,
+                corner_radius=9,
+            )
+            now_card.grid(row=row_idx, column=0, padx=2, pady=(3, 6), sticky="ew")
+            now_card.grid_columnconfigure(1, weight=1)
+            row_idx += 1
+
+            ctk.CTkLabel(
+                now_card,
+                text="▶",
+                width=26,
+                height=26,
+                corner_radius=7,
+                fg_color=TWITCH_PURPLE,
+                text_color="#FFFFFF",
+                font=self.f_bold_11,
+            ).grid(row=0, column=0, padx=(8, 6), pady=7)
+
+            cur_title = nb_current.title if len(nb_current.title) <= 42 else nb_current.title[:39] + "..."
+            ctk.CTkLabel(
+                now_card,
+                text=f"{cur_title}\nSonando ahora • {nb_current.formatted_duration()} • {nb_current.requester}",
+                font=self.f_reg_11,
+                text_color=TEXT_PRIMARY,
+                anchor="w",
+                justify="left",
+            ).grid(row=0, column=1, padx=2, pady=6, sticky="ew")
+
+            ctk.CTkButton(
+                now_card,
+                text="✨",
+                width=26,
+                height=24,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=TWITCH_PURPLE,
+                command=lambda t=nb_current: self._fetch_similar_to_song(t.to_song_item()),
+            ).grid(row=0, column=2, padx=(2, 6), pady=4)
+
+        # 2. UPPER SECTION: Already scheduled in the stream's Nightbot queue
+        if nb is not None:
+            ctk.CTkLabel(
+                self.queue_scroll,
+                text=f"📻 Ya programadas en el stream ({len(nb_upcoming)})",
+                font=self.f_bold_11,
+                text_color=TEXT_MUTED,
+                anchor="w",
+            ).grid(row=row_idx, column=0, padx=4, pady=(2, 3), sticky="ew")
+            row_idx += 1
+
+            if not nb_upcoming:
+                ctk.CTkLabel(
+                    self.queue_scroll,
+                    text="  Sin canciones en espera en Nightbot.",
+                    font=self.f_reg_11,
+                    text_color=TEXT_MUTED,
+                    anchor="w",
+                ).grid(row=row_idx, column=0, padx=6, pady=(0, 4), sticky="ew")
+                row_idx += 1
+            else:
+                for s_idx, track in enumerate(nb_upcoming):
+                    s_item = ctk.CTkFrame(
+                        self.queue_scroll,
+                        fg_color=STREAM_ITEM_BG,
+                        corner_radius=8,
+                    )
+                    s_item.grid(row=row_idx, column=0, padx=2, pady=2, sticky="ew")
+                    s_item.grid_columnconfigure(1, weight=1)
+                    row_idx += 1
+
+                    ctk.CTkLabel(
+                        s_item,
+                        text=f"#{s_idx + 1}",
+                        width=30,
+                        font=self.f_bold_11,
+                        text_color=SUCCESS_GREEN if s_idx == 0 else TEXT_MUTED,
+                    ).grid(row=0, column=0, padx=(8, 4), pady=5)
+
+                    t_short = track.title if len(track.title) <= 42 else track.title[:39] + "..."
+                    ctk.CTkLabel(
+                        s_item,
+                        text=f"{t_short}\n📻 En stream • {track.formatted_duration()} • {track.requester}",
+                        font=self.f_reg_11,
+                        text_color=TEXT_PRIMARY,
+                        anchor="w",
+                        justify="left",
+                    ).grid(row=0, column=1, padx=4, pady=5, sticky="ew")
+
+                    ctk.CTkButton(
+                        s_item,
+                        text="✨",
+                        width=26,
+                        height=24,
+                        corner_radius=6,
+                        fg_color="transparent",
+                        hover_color=TWITCH_PURPLE,
+                        command=lambda t=track: self._fetch_similar_to_song(t.to_song_item()),
+                    ).grid(row=0, column=2, padx=(2, 6), pady=4)
+
+            # Subtle divider between stream queue and user pending queue
+            ctk.CTkFrame(self.queue_scroll, fg_color=CARD_BORDER, height=1).grid(
+                row=row_idx, column=0, padx=6, pady=(8, 4), sticky="ew"
+            )
+            row_idx += 1
+
+        # 3. LOWER SECTION: Your songs waiting to be sent (or 1 Auto-DJ fallback)
+        ctk.CTkLabel(
+            self.queue_scroll,
+            text=f"⏳ Tus canciones por enviar ({len(self.queue)})",
+            font=self.f_bold_11,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=row_idx, column=0, padx=4, pady=(2, 3), sticky="ew")
+        row_idx += 1
+
+        if not self.queue:
+            if self.config_data.auto_dj:
+                hint_txt = (
+                    "  🤖 Auto-DJ en espera: agregará 1 canción cuando se vacíe el stream."
+                    if nb_upcoming
+                    else "  🤖 Auto-DJ preparará 1 sugerencia si no agregas una en los últimos 10s."
+                )
+            else:
+                hint_txt = "  Agrega canciones desde Buscar o Recomendaciones."
+            ctk.CTkLabel(
+                self.queue_scroll,
+                text=hint_txt,
+                font=self.f_reg_11,
+                text_color=TEXT_MUTED,
+                anchor="w",
+                wraplength=380,
+                justify="left",
+            ).grid(row=row_idx, column=0, padx=6, pady=(2, 6), sticky="ew")
+            return
+
+        base_pos = len(nb_upcoming)
+        for idx, song in enumerate(self.queue):
+            pos = base_pos + idx + 1
+            item = ctk.CTkFrame(
+                self.queue_scroll,
+                fg_color=AUTO_DJ_BG if song.is_auto_dj else ITEM_BG,
+                border_width=1,
+                border_color=WARN_AMBER if song.is_auto_dj else CARD_BORDER,
+                corner_radius=8,
+            )
+            item.grid(row=row_idx, column=0, padx=2, pady=3, sticky="ew")
+            item.grid_columnconfigure(1, weight=1)
+            row_idx += 1
+
+            ctk.CTkLabel(
+                item,
+                text=f"#{pos}",
+                width=30,
+                font=self.f_bold_12,
+                text_color=WARN_AMBER if song.is_auto_dj else (TWITCH_PURPLE if idx == 0 else TEXT_MUTED),
+            ).grid(row=0, column=0, padx=(8, 4), pady=6)
+
+            title_short = song.title if len(song.title) <= 40 else song.title[:37] + "..."
+            sub_meta = (
+                f"🤖 Auto-DJ • {song.formatted_duration()} (tu canción la reemplaza)"
+                if song.is_auto_dj
+                else f"⏳ Por enviar • {song.formatted_duration()}"
+            )
+            ctk.CTkLabel(
+                item,
+                text=f"{title_short}\n{sub_meta}",
+                font=self.f_reg_11,
+                text_color=TEXT_PRIMARY,
+                anchor="w",
+                justify="left",
+            ).grid(row=0, column=1, padx=4, pady=5, sticky="ew")
+
+            btns = ctk.CTkFrame(item, fg_color="transparent")
+            btns.grid(row=0, column=2, padx=(4, 6), pady=4)
+
+            if not song.is_auto_dj:
+                ctk.CTkButton(
+                    btns,
+                    text="↑",
+                    width=24,
+                    height=24,
+                    corner_radius=6,
+                    fg_color="transparent",
+                    hover_color=BTN_SECONDARY,
+                    command=lambda i=idx: self._move_in_queue(i, -1),
+                ).pack(side="left", padx=1)
+
+                ctk.CTkButton(
+                    btns,
+                    text="↓",
+                    width=24,
+                    height=24,
+                    corner_radius=6,
+                    fg_color="transparent",
+                    hover_color=BTN_SECONDARY,
+                    command=lambda i=idx: self._move_in_queue(i, 1),
+                ).pack(side="left", padx=1)
+
+            ctk.CTkButton(
+                btns,
+                text="✨",
+                width=26,
+                height=24,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=TWITCH_PURPLE,
+                command=lambda s=song: self._fetch_similar_to_song(s),
+            ).pack(side="left", padx=1)
+
+            ctk.CTkButton(
+                btns,
+                text="✕",
+                width=24,
+                height=24,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color=DANGER_RED,
+                command=lambda i=idx: self._remove_from_queue(i),
+            ).pack(side="left", padx=1)
+
+    # ------------------------------------------------------------------
+    # Auto-Sender & Bot Feedback
+    # ------------------------------------------------------------------
+    def _can_send(self) -> bool:
+        return self.config_data.dry_run or self.irc.is_connected
+
+    def _toggle_auto(self) -> None:
+        if self.auto_running:
+            self.auto_running = False
+            self.next_send_at = None
+            self._auto_dj_send_at = None
+            self._auto_dj_token += 1
+            self.auto_btn.configure(
+                text="▶ Iniciar automático",
+                fg_color=TWITCH_PURPLE,
+                hover_color=TWITCH_PURPLE_HOVER,
+            )
+            self._set_timer_display("Automático pausado", TEXT_MUTED)
+            self.log("Envío automático pausado.")
+            return
+
+        if not self._can_send():
+            messagebox.showwarning(
+                "Sin conexión",
+                "Conéctate a Twitch primero (botón superior derecho) o activa el Modo simulación en Configuración.",
+            )
+            return
+
+        if not self.queue and not self.config_data.auto_dj:
+            messagebox.showinfo(
+                "Cola vacía",
+                "Agrega al menos una canción a la cola (o activa Auto-DJ en Configuración).",
+            )
+            return
+
+        self.auto_running = True
+        self._auto_dj_send_at = None
+        if any(not s.is_auto_dj for s in self.queue):
+            self.next_send_at = time.time()
+        else:
+            self.next_send_at = time.time() + AUTO_DJ_LEAD_SECONDS
+        if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+            self._refresh_nightbot_async(force=True)
+        self.auto_btn.configure(
+            text="⏸ Pausar automático",
+            fg_color="#B45309",
+            hover_color="#D97706",
+        )
+        self.log(f"Envío automático iniciado (cada {self.config_data.interval_seconds}s).")
+
+    def _send_next_now(self) -> None:
+        if not self._can_send():
+            messagebox.showwarning(
+                "Sin conexión",
+                "Conéctate a Twitch primero o activa el Modo simulación en Configuración.",
+            )
+            return
+        if not self.queue:
+            if self.config_data.auto_dj:
+                self._trigger_auto_dj_refill(send_after=True)
+            else:
+                self.log("No hay canciones en la cola.")
+            return
+
+        self._dispatch_next_song()
+        if self.auto_running:
+            self.next_send_at = time.time() + self.config_data.interval_seconds
+
+    def _dispatch_next_song(self) -> None:
+        if not self.queue:
+            return
+        song = self.queue.pop(0)
+        self._save_queue()
+        self._refresh_queue_ui()
+
+        prefix = (self.config_data.command_prefix or "!songs request").strip()
+        cmd = f"{prefix} {song.url}"
+
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self.log(f"[SIMULACIÓN] Enviaría: {cmd}  ({song.title})")
+        else:
+            try:
+                self.irc.send_chat_message(cmd)
+                self.log(f"Enviado: {cmd}  ({song.title})")
+            except Exception as exc:
+                self.queue.insert(0, song)
+                self._save_queue()
+                self._refresh_queue_ui()
+                self.log(f"Error al enviar: {exc}")
+                return
+
+        self.last_sent_song = song
+        self.last_sent_time = time.time()
+        self._record_history(song.video_id)
+        if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+            self.after(3500, lambda: self._refresh_nightbot_async(force=True))
+
+    def _handle_bot_feedback(self, kind: str, text: str) -> None:
+        if kind == "success":
+            self.log(f"✅ Bot confirmó: {text}")
+            return
+
+        if kind == "reject":
+            self.log(f"⚠️ Bot rechazó la canción (se omite): {text}")
+            return
+
+        if kind == "retry":
+            self.log(f"⏳ Bot indicó límite/cooldown: {text}")
+            if (
+                self.last_sent_song is not None
+                and self._retry_requeued_for_ts != self.last_sent_time
+                and (time.time() - self.last_sent_time) <= 25.0
+            ):
+                self._retry_requeued_for_ts = self.last_sent_time
+                if not any(s.video_id == self.last_sent_song.video_id for s in self.queue):
+                    self.queue.insert(0, self.last_sent_song)
+                    self._save_queue()
+                    self._refresh_queue_ui()
+                delay = max(15, int(self.config_data.retry_delay_seconds))
+                if self.auto_running:
+                    self.next_send_at = time.time() + delay
+                self.log(
+                    f"↩️ '{self.last_sent_song.title}' regresó al inicio de la cola. Reintento en {delay}s."
+                )
+
+    def _trigger_auto_dj_refill(self, send_after: bool = False) -> None:
+        if self._busy_refill:
+            return
+        self._busy_refill = True
+        self._last_auto_dj_attempt = time.time()
+        token = self._auto_dj_token
+        self.log("🤖 Auto-DJ: cola sin canciones en espera, preparando 1 sugerencia...")
+
+        seed: SongItem | None = None
+        if (
+            self.stream_queue_state is not None
+            and self.stream_queue_state.current_song is not None
+            and self.stream_queue_state.current_song.provider == "youtube"
+            and self.stream_queue_state.current_song.video_id
+        ):
+            seed = self.stream_queue_state.current_song.to_song_item()
+        elif self.last_sent_song is not None:
+            seed = self.last_sent_song
+        excludes = self._all_known_ids()
+
+        def worker() -> None:
+            try:
+                if seed is not None:
+                    picks = self.yt.recommend_similar(
+                        seed,
+                        limit=1,
+                        max_duration_seconds=self._max_duration_seconds(),
+                        exclude_ids=excludes,
+                        avoid_live_versions=self.config_data.avoid_live_versions,
+                    )
+                else:
+                    picks = self.yt.recommend_by_mood(
+                        "Sorpréndeme",
+                        limit=1,
+                        max_duration_seconds=self._max_duration_seconds(),
+                        exclude_ids=excludes,
+                        avoid_live_versions=self.config_data.avoid_live_versions,
+                    )
+
+                def finish() -> None:
+                    self._busy_refill = False
+                    if token != self._auto_dj_token:
+                        return
+                    if not send_after:
+                        if not self.auto_running or self.queue:
+                            return
+                        if (
+                            self.config_data.sync_nightbot_queue
+                            and self.stream_queue_state is not None
+                            and len(self.stream_queue_state.upcoming) > 0
+                        ):
+                            return
+                    if not picks:
+                        self.log("🤖 Auto-DJ no encontró una canción nueva.")
+                        return
+
+                    pick = picks[0]
+                    if self._add_to_queue(pick, silent=True, from_auto_dj=True):
+                        self.log(
+                            f"🤖 Auto-DJ preparó 1 sugerencia: {pick.title} (tu canción tiene prioridad)."
+                        )
+                    if send_after and self.queue:
+                        self._dispatch_next_song()
+                        self._auto_dj_send_at = None
+                        if self.auto_running:
+                            self.next_send_at = time.time() + max(15, int(self.config_data.interval_seconds))
+
+                self.after(0, finish)
+            except Exception as exc:
+                self.after(0, self.log, f"🤖 Error en Auto-DJ: {exc}")
+                self.after(0, lambda: setattr(self, "_busy_refill", False))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _tick_scheduler(self) -> None:
+        try:
+            now = time.time()
+
+            # Adaptive Nightbot polling (pause when minimized & idle; slower when idle)
+            if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+                is_minimized = self.state() == "iconic"
+                if self.auto_running or not is_minimized:
+                    poll_every = NIGHTBOT_POLL_ACTIVE if self.auto_running else NIGHTBOT_POLL_IDLE
+                    if not self._nightbot_fetching and (now - self._last_nightbot_poll >= poll_every):
+                        self._refresh_nightbot_async()
+
+            if self.auto_running:
+                if not self._can_send():
+                    self.auto_running = False
+                    self.next_send_at = None
+                    self._auto_dj_send_at = None
+                    self._auto_dj_token += 1
+                    self.auto_btn.configure(
+                        text="▶ Iniciar automático",
+                        fg_color=TWITCH_PURPLE,
+                        hover_color=TWITCH_PURPLE_HOVER,
+                    )
+                    self._set_timer_display("Pausado (desconectado)", DANGER_RED)
+                    self.log("Automático pausado porque se perdió la conexión.")
+                else:
+                    has_user_songs = any(not s.is_auto_dj for s in self.queue)
+
+                    if has_user_songs:
+                        self._auto_dj_send_at = None
+                        if self.next_send_at is None or now >= self.next_send_at:
+                            self._dispatch_next_song()
+                            self.next_send_at = time.time() + max(15, int(self.config_data.interval_seconds))
+
+                        remaining = max(0, int((self.next_send_at or now) - time.time()))
+                        mins, secs = divmod(remaining, 60)
+                        self._set_timer_display(f"⏱ Próximo pedido en: {mins:02d}:{secs:02d}", SUCCESS_GREEN)
+                    elif not self.config_data.auto_dj:
+                        self._set_timer_display("Esperando canciones en la cola...", WARN_AMBER)
+                    elif self.config_data.sync_nightbot_queue:
+                        if self.stream_queue_state is None:
+                            self._set_timer_display("📻 Consultando cola de Nightbot...", WARN_AMBER)
+                            if not self._nightbot_fetching:
+                                self._refresh_nightbot_async()
+                        else:
+                            nb = self.stream_queue_state
+                            if not nb.requests_enabled:
+                                self._auto_dj_send_at = None
+                                self._clear_pending_auto_dj_song()
+                                self._set_timer_display("⚠️ Pedidos desactivados en Nightbot", DANGER_RED)
+                            elif len(nb.upcoming) > 0:
+                                cleared = self._clear_pending_auto_dj_song()
+                                if self._auto_dj_send_at is not None or cleared:
+                                    self._auto_dj_token += 1
+                                    self._auto_dj_send_at = None
+                                self._set_timer_display(
+                                    f"📻 Cola del stream: {len(nb.upcoming)} en espera (Auto-DJ en pausa)",
+                                    SUCCESS_GREEN,
+                                )
+                            else:
+                                since_send = now - self.last_sent_time
+                                if since_send < AUTO_DJ_POST_SEND_GUARD:
+                                    wait_s = max(1, int(AUTO_DJ_POST_SEND_GUARD - since_send))
+                                    self._auto_dj_send_at = None
+                                    self._set_timer_display(
+                                        f"📻 Verificando cola del stream... ({wait_s}s)",
+                                        WARN_AMBER,
+                                    )
+                                else:
+                                    if self._auto_dj_send_at is None:
+                                        self._auto_dj_send_at = now + AUTO_DJ_LEAD_SECONDS
+
+                                    remaining = max(0, int(self._auto_dj_send_at - now))
+                                    if not self.queue:
+                                        if (
+                                            remaining <= AUTO_DJ_LEAD_SECONDS
+                                            and not self._busy_refill
+                                            and (now - self._last_auto_dj_attempt >= 8.0)
+                                        ):
+                                            self._trigger_auto_dj_refill(send_after=(remaining == 0))
+                                        self._set_timer_display(
+                                            f"🤖 Stream sin cola • Auto-DJ en {remaining:02d}s (agrega canción para prioridad)",
+                                            WARN_AMBER,
+                                        )
+                                    else:
+                                        if now >= self._auto_dj_send_at:
+                                            self._dispatch_next_song()
+                                            self._auto_dj_send_at = None
+                                            self.next_send_at = time.time() + max(
+                                                15, int(self.config_data.interval_seconds)
+                                            )
+                                        else:
+                                            self._set_timer_display(
+                                                f"🤖 Auto-DJ enviará en {remaining:02d}s (agrega una para reemplazar)",
+                                                WARN_AMBER,
+                                            )
+                    else:
+                        if self.next_send_at is None:
+                            self.next_send_at = now + max(15, int(self.config_data.interval_seconds))
+                        remaining = max(0, int(self.next_send_at - now))
+                        mins, secs = divmod(remaining, 60)
+
+                        if not self.queue:
+                            if remaining <= AUTO_DJ_LEAD_SECONDS:
+                                if not self._busy_refill and (now - self._last_auto_dj_attempt >= 8.0):
+                                    self._trigger_auto_dj_refill(send_after=(remaining == 0))
+                                self._set_timer_display(
+                                    f"🤖 Auto-DJ en {mins:02d}:{secs:02d} (preparando 1 sugerencia...)",
+                                    WARN_AMBER,
+                                )
+                            else:
+                                self._set_timer_display(
+                                    f"⏱ Auto-DJ en {mins:02d}:{secs:02d} (agrega una canción para prioridad)",
+                                    WARN_AMBER,
+                                )
+                        else:
+                            if now >= self.next_send_at:
+                                self._dispatch_next_song()
+                                self.next_send_at = time.time() + max(15, int(self.config_data.interval_seconds))
+                            else:
+                                self._set_timer_display(
+                                    f"🤖 Auto-DJ enviará en {mins:02d}:{secs:02d} (agrega una para reemplazar)",
+                                    WARN_AMBER,
+                                )
+        finally:
+            self.after(SCHEDULER_TICK_MS, self._tick_scheduler)
+
+    def _on_close(self) -> None:
+        self._save_queue()
+        self.irc.disconnect()
+        self.destroy()
+
+    # ------------------------------------------------------------------
+    # Auto-Update (GitHub Releases)
+    # ------------------------------------------------------------------
+    def _check_updates_async(self, manual: bool = False) -> None:
+        if self._checking_updates:
+            return
+        self._checking_updates = True
+        if manual:
+            self.check_update_btn.configure(state="disabled", text="Buscando...")
+
+        def worker() -> None:
+            try:
+                info = check_for_updates()
+                self.after(0, self._on_update_check_done, info, manual, None)
+            except Exception as exc:
+                self.after(0, self._on_update_check_done, None, manual, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_check_done(
+        self,
+        info: UpdateInfo | None,
+        manual: bool,
+        error: str | None,
+    ) -> None:
+        self._checking_updates = False
+        self.check_update_btn.configure(
+            state="normal",
+            text=f"🔄 Buscar actualizaciones (v{APP_VERSION})",
+        )
+        if error:
+            if manual:
+                self.log(f"⚠️ No se pudo comprobar actualizaciones: {error}")
+                messagebox.showwarning(
+                    "Actualizaciones",
+                    f"No se pudo conectar con GitHub para buscar actualizaciones:\n{error}",
+                )
+            return
+
+        if info is None:
+            if manual:
+                self.log(f"✅ Ya tienes la última versión (v{APP_VERSION}).")
+                messagebox.showinfo(
+                    "Actualizado",
+                    f"Ya tienes la versión más reciente (v{APP_VERSION}).",
+                )
+            return
+
+        self._available_update = info
+        self.update_btn.configure(text=f"⬇ Actualizar v{info.latest_version}")
+        self.update_btn.grid(row=0, column=2, padx=6, pady=13, sticky="e")
+        self.log(f"🆕 Nueva versión disponible en GitHub: v{info.latest_version}")
+        if manual:
+            self._open_update_dialog()
+
+    def _open_update_dialog(self) -> None:
+        info = self._available_update
+        if info is None:
+            self._check_updates_async(manual=True)
+            return
+
+        win = ctk.CTkToplevel(self)
+        win.title(f"Actualización disponible — v{info.latest_version}")
+        win.geometry("480x320")
+        win.configure(fg_color=APP_BG)
+        win.transient(self)
+        win.grab_set()
+
+        ctk.CTkLabel(
+            win,
+            text=f"🆕 Nueva versión disponible: v{info.latest_version}",
+            font=self.f_h2,
+            text_color=SUCCESS_GREEN,
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(14, 4))
+
+        ctk.CTkLabel(
+            win,
+            text=f"Versión actual: v{APP_VERSION}",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=16, pady=(0, 8))
+
+        notes_box = ctk.CTkTextbox(win, wrap="word", font=self.f_reg_12, fg_color=PANEL_BG, height=130)
+        notes_box.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+        notes_box.insert("1.0", info.notes)
+        notes_box.configure(state="disabled")
+
+        progress_lbl = ctk.CTkLabel(win, text="", font=self.f_reg_11, text_color=TEXT_MUTED)
+        progress_lbl.pack(fill="x", padx=16)
+
+        progress_bar = ctk.CTkProgressBar(win, progress_color=TWITCH_PURPLE)
+        progress_bar.set(0)
+
+        btn_row = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(6, 14))
+
+        def start_download() -> None:
+            if not is_frozen_exe() or not info.download_url:
+                webbrowser.open(info.release_url)
+                win.destroy()
+                return
+
+            install_btn.configure(state="disabled", text="Descargando...")
+            progress_bar.pack(fill="x", padx=16, pady=(2, 6))
+            progress_lbl.configure(text="Descargando nueva versión...")
+
+            def dl_worker() -> None:
+                try:
+                    download_and_launch_updater(
+                        info,
+                        on_progress=lambda pct: self.after(
+                            0,
+                            lambda p=pct: (
+                                progress_bar.set(p / 100.0),
+                                progress_lbl.configure(text=f"Descargando... {p}%"),
+                            ),
+                        ),
+                    )
+                    self.after(0, lambda: progress_lbl.configure(text="Instalando y reiniciando..."))
+                    self.after(400, self._on_close)
+                except Exception as exc:
+                    self.after(
+                        0,
+                        lambda e=exc: (
+                            install_btn.configure(state="normal", text="⬇ Descargar e instalar"),
+                            progress_lbl.configure(text=f"Error: {e}", text_color=DANGER_RED),
+                        ),
+                    )
+
+            threading.Thread(target=dl_worker, daemon=True).start()
+
+        btn_text = (
+            "⬇ Descargar e instalar ahora"
+            if (is_frozen_exe() and info.download_url)
+            else "🌐 Abrir descarga en GitHub"
+        )
+        install_btn = ctk.CTkButton(
+            btn_row,
+            text=btn_text,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            font=self.f_bold_12,
+            command=start_download,
+        )
+        install_btn.pack(side="left")
+
+        ctk.CTkButton(
+            btn_row,
+            text="Más tarde",
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            font=self.f_reg_12,
+            command=win.destroy,
+        ).pack(side="right")
