@@ -8,7 +8,7 @@ App de escritorio ligera para Windows que automatiza pedidos de canciones en Twi
   - **💬 Modo espectador / amigo**: pide canciones por el chat de Twitch (`!songs request <enlace>`).
   - **👑 Modo dueño del stream (100% silencioso)**: inicia sesión directo con Nightbot y agrega las canciones directo al reproductor **sin escribir ningún mensaje en el chat**.
 - **Cola unificada en vivo**: muestra arriba lo que está sonando en Nightbot + las canciones ya programadas en el stream, y debajo tus canciones por enviar (o la 1 sugerencia de Auto-DJ).
-- **Búsqueda inteligente + filtro anti-conciertos**: busca por nombre, artista, fragmento de letra o enlace/playlist de YouTube; evita versiones en vivo/conciertos con tiempos muertos y prioriza grabaciones de estudio.
+- **Búsqueda inteligente + vista previa de audio + filtro anti-conciertos**: busca por nombre, artista, fragmento de letra o enlace/playlist de YouTube; escucha una **vista previa integrada** (con pausa, salto directo al coro y volumen) antes de agregar a la cola; evita versiones en vivo/conciertos con tiempos muertos y prioriza grabaciones de estudio.
 - **Recomendaciones y Auto-DJ sincronizado**:
   - Usa el Mix/Radio automático de YouTube basado en lo que suena en el stream.
   - Auto-DJ **solo se activa cuando Nightbot llega a 0 canciones en espera**, respeta una ventana de **10 segundos de prioridad** para tus canciones y prepara únicamente **1 sugerencia** para que nunca pare la música.

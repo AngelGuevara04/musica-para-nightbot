@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
+from audio_preview import AudioPreviewPlayer
 from config import AppConfig, load_config, load_queue_backup, save_config, save_queue_backup
 from nightbot_service import (
     NIGHTBOT_REDIRECT_URI,
@@ -85,6 +86,12 @@ class SongRequesterApp(ctk.CTk):
         self.config_data: AppConfig = load_config()
         self.yt = YouTubeService()
         self.nightbot = NightbotService()
+        self.preview = AudioPreviewPlayer(
+            on_state=lambda st, song, detail: self.after(0, self._on_preview_state, st, song, detail),
+            on_progress=lambda pos, dur: self.after(0, self._on_preview_progress, pos, dur),
+        )
+        self._preview_duration: float = 0.0
+        self._preview_seeking: bool = False
         self.irc = TwitchIRCClient(
             on_log=lambda msg: self.after(0, self.log, msg),
             on_status=lambda connected, text: self.after(0, self._update_connection_ui, connected, text),
@@ -257,9 +264,15 @@ class SongRequesterApp(ctk.CTk):
             row=1, column=0, columnspan=5, sticky="ew"
         )
 
-        # Left panel: Tabview (Search, Recommendations, Settings)
+        # Left panel: Tabview + collapsible Audio Preview Mini-Player
+        left_panel = ctk.CTkFrame(self, fg_color="transparent")
+        left_panel.grid(row=1, column=0, padx=(14, 7), pady=12, sticky="nsew")
+        left_panel.grid_columnconfigure(0, weight=1)
+        left_panel.grid_rowconfigure(0, weight=1)
+        left_panel.grid_rowconfigure(1, weight=0)
+
         self.tabs = ctk.CTkTabview(
-            self,
+            left_panel,
             fg_color=PANEL_BG,
             border_width=1,
             border_color=CARD_BORDER,
@@ -270,7 +283,7 @@ class SongRequesterApp(ctk.CTk):
             segmented_button_selected_color=TWITCH_PURPLE,
             segmented_button_selected_hover_color=TWITCH_PURPLE_HOVER,
         )
-        self.tabs.grid(row=1, column=0, padx=(14, 7), pady=12, sticky="nsew")
+        self.tabs.grid(row=0, column=0, sticky="nsew")
 
         self.tab_search = self.tabs.add("🔍 Buscar canción")
         self.tab_reco = self.tabs.add("✨ Recomendaciones")
@@ -279,6 +292,7 @@ class SongRequesterApp(ctk.CTk):
         self._build_search_tab()
         self._build_reco_tab()
         self._build_config_tab()
+        self._build_preview_bar(left_panel)
 
         # Right panel: Unified Queue + Auto Controls + Collapsible Log
         self.right_panel = ctk.CTkFrame(self, fg_color="transparent")
@@ -892,6 +906,192 @@ class SongRequesterApp(ctk.CTk):
             command=lambda: self._check_updates_async(manual=True),
         )
         self.check_update_btn.grid(row=0, column=1, sticky="ew")
+
+    def _build_preview_bar(self, parent: ctk.CTkFrame) -> None:
+        self.preview_bar = ctk.CTkFrame(
+            parent,
+            fg_color=NOW_PLAYING_BG,
+            border_width=1,
+            border_color=TWITCH_PURPLE,
+            corner_radius=12,
+        )
+        self.preview_bar.grid(row=1, column=0, pady=(8, 0), sticky="ew")
+        self.preview_bar.grid_columnconfigure(1, weight=1)
+
+        # Row 0: Play/Pause + Title + Jump to Chorus + Add to Queue + Close
+        self.prev_play_btn = ctk.CTkButton(
+            self.preview_bar,
+            text="⏸",
+            width=34,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_13,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self.preview.toggle_play_pause,
+        )
+        self.prev_play_btn.grid(row=0, column=0, padx=(10, 8), pady=(8, 4))
+
+        self.prev_title_lbl = ctk.CTkLabel(
+            self.preview_bar,
+            text="🎧 Vista previa",
+            font=self.f_bold_12,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        )
+        self.prev_title_lbl.grid(row=0, column=1, padx=2, pady=(8, 4), sticky="ew")
+
+        self.prev_chorus_btn = ctk.CTkButton(
+            self.preview_bar,
+            text="⏩ Coro",
+            width=68,
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=self._preview_jump_chorus,
+        )
+        self.prev_chorus_btn.grid(row=0, column=2, padx=3, pady=(8, 4))
+
+        self.prev_add_btn = ctk.CTkButton(
+            self.preview_bar,
+            text="+ Cola",
+            width=66,
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=self._preview_add_current_to_queue,
+        )
+        self.prev_add_btn.grid(row=0, column=3, padx=3, pady=(8, 4))
+
+        ctk.CTkButton(
+            self.preview_bar,
+            text="✕",
+            width=28,
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="transparent",
+            hover_color=DANGER_RED,
+            command=self.preview.stop,
+        ).grid(row=0, column=4, padx=(2, 10), pady=(8, 4))
+
+        # Row 1: Time + Seek slider + Volume
+        ctrl_row = ctk.CTkFrame(self.preview_bar, fg_color="transparent")
+        ctrl_row.grid(row=1, column=0, columnspan=5, padx=10, pady=(0, 8), sticky="ew")
+        ctrl_row.grid_columnconfigure(1, weight=1)
+
+        self.prev_time_lbl = ctk.CTkLabel(
+            ctrl_row,
+            text="0:00 / 0:00",
+            width=74,
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.prev_time_lbl.grid(row=0, column=0, padx=(2, 6))
+
+        self.prev_seek_slider = ctk.CTkSlider(
+            ctrl_row,
+            from_=0,
+            to=100,
+            height=14,
+            progress_color=TWITCH_PURPLE,
+            button_color="#FFFFFF",
+            button_hover_color=TWITCH_PURPLE,
+            command=self._on_preview_slider_move,
+        )
+        self.prev_seek_slider.set(0)
+        self.prev_seek_slider.grid(row=0, column=1, padx=(0, 10), sticky="ew")
+
+        ctk.CTkLabel(ctrl_row, text="🔊", font=self.f_reg_11).grid(row=0, column=2, padx=(0, 3))
+
+        self.prev_vol_slider = ctk.CTkSlider(
+            ctrl_row,
+            from_=0,
+            to=100,
+            width=82,
+            height=14,
+            progress_color=SUCCESS_GREEN,
+            command=lambda v: self.preview.set_volume(float(v) / 100.0),
+        )
+        self.prev_vol_slider.set(55)
+        self.prev_vol_slider.grid(row=0, column=3)
+
+        # Hidden until user previews a song
+        self.preview_bar.grid_remove()
+
+    def _start_preview(self, song: SongItem) -> None:
+        # Clicking ▶ on the currently playing song toggles pause/play
+        if self.preview.current_song and self.preview.current_song.video_id == song.video_id:
+            self.preview.toggle_play_pause()
+            return
+        self._preview_duration = float(song.duration or 0)
+        self.preview_bar.grid()
+        self.preview.preview_song(song)
+
+    def _on_preview_state(self, state: str, song: SongItem | None, detail: str) -> None:
+        if state == "closed":
+            self.preview_bar.grid_remove()
+            return
+
+        title = song.title if song else "Vista previa"
+        short = title if len(title) <= 44 else title[:41] + "..."
+
+        if state == "loading":
+            self.preview_bar.grid()
+            self.prev_title_lbl.configure(text=f"⏳ Cargando audio: {short}", text_color=WARN_AMBER)
+            self.prev_play_btn.configure(text="…", state="disabled")
+            self.prev_time_lbl.configure(text="0:00 / --:--")
+            self.prev_seek_slider.set(0)
+        elif state == "playing":
+            self.prev_title_lbl.configure(text=f"🎧 {short}", text_color=TEXT_PRIMARY)
+            self.prev_play_btn.configure(text="⏸", state="normal")
+        elif state == "paused":
+            self.prev_title_lbl.configure(text=f"⏸ {short}", text_color=TEXT_MUTED)
+            self.prev_play_btn.configure(text="▶", state="normal")
+        elif state == "stopped":
+            self.prev_title_lbl.configure(text=f"✓ {short}", text_color=TEXT_MUTED)
+            self.prev_play_btn.configure(text="▶", state="normal")
+            self.prev_seek_slider.set(0)
+        elif state == "error":
+            self.prev_title_lbl.configure(text=f"⚠️ No se pudo reproducir: {short}", text_color=DANGER_RED)
+            self.prev_play_btn.configure(text="▶", state="normal")
+            self.log(f"⚠️ Error en vista previa de audio: {detail}")
+
+    def _on_preview_progress(self, pos: float, dur: float) -> None:
+        if dur > 0:
+            self._preview_duration = dur
+        if self._preview_seeking:
+            return
+        total = self._preview_duration
+        pm, ps = divmod(int(pos), 60)
+        dm, ds = divmod(int(total), 60)
+        self.prev_time_lbl.configure(text=f"{pm}:{ps:02d} / {dm}:{ds:02d}")
+        if total > 0:
+            self.prev_seek_slider.set(min(100.0, (pos / total) * 100.0))
+
+    def _on_preview_slider_move(self, value: float) -> None:
+        if self._preview_duration <= 0:
+            return
+        target_sec = (float(value) / 100.0) * self._preview_duration
+        self.preview.seek(target_sec)
+        pm, ps = divmod(int(target_sec), 60)
+        dm, ds = divmod(int(self._preview_duration), 60)
+        self.prev_time_lbl.configure(text=f"{pm}:{ps:02d} / {dm}:{ds:02d}")
+
+    def _preview_jump_chorus(self) -> None:
+        if self._preview_duration > 15:
+            target = self._preview_duration * 0.32
+            self.preview.seek(target)
+            self.prev_seek_slider.set(32.0)
+
+    def _preview_add_current_to_queue(self) -> None:
+        if self.preview.current_song is not None:
+            self._add_to_queue(self.preview.current_song)
 
     def _build_queue_panel(self, parent: ctk.CTkFrame) -> None:
         container = ctk.CTkFrame(
@@ -1792,8 +1992,20 @@ class SongRequesterApp(ctk.CTk):
 
             ctk.CTkButton(
                 btn_col,
+                text="▶",
+                width=32,
+                height=30,
+                corner_radius=7,
+                font=self.f_bold_11,
+                fg_color=BTN_SECONDARY,
+                hover_color="#1E6B47",
+                command=lambda s=song: self._start_preview(s),
+            ).pack(side="left", padx=(0, 5))
+
+            ctk.CTkButton(
+                btn_col,
                 text="+ Cola",
-                width=72,
+                width=68,
                 height=30,
                 corner_radius=7,
                 font=self.f_bold_11,
@@ -1805,7 +2017,7 @@ class SongRequesterApp(ctk.CTk):
             ctk.CTkButton(
                 btn_col,
                 text="✨ Similares",
-                width=88,
+                width=84,
                 height=30,
                 corner_radius=7,
                 font=self.f_reg_11,
@@ -2234,6 +2446,17 @@ class SongRequesterApp(ctk.CTk):
 
             btns = ctk.CTkFrame(item, fg_color="transparent")
             btns.grid(row=0, column=2, padx=(4, 6), pady=4)
+
+            ctk.CTkButton(
+                btns,
+                text="▶",
+                width=24,
+                height=24,
+                corner_radius=6,
+                fg_color="transparent",
+                hover_color="#1E6B47",
+                command=lambda s=song: self._start_preview(s),
+            ).pack(side="left", padx=1)
 
             if not song.is_auto_dj:
                 ctk.CTkButton(
@@ -2693,6 +2916,7 @@ class SongRequesterApp(ctk.CTk):
 
     def _on_close(self) -> None:
         self._save_queue()
+        self.preview.shutdown()
         self.irc.disconnect()
         self.destroy()
 

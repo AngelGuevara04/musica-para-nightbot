@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "AngelGuevara04/musica-para-nightbot"
 EXE_ASSET_NAME = "MusicaParaNightbot.exe"
 USER_AGENT = f"MusicaParaNightbot/{APP_VERSION}"
@@ -142,36 +142,40 @@ def download_and_launch_updater(
         staged_exe.unlink(missing_ok=True)
         raise RuntimeError("La descarga parece incompleta. Intenta nuevamente.")
 
-    # Write a detached helper script that waits for this process to exit, swaps the .exe, and relaunches cleanly
+    # Write a detached helper script that waits for both PyInstaller parent & child to exit,
+    # swaps the .exe, waits briefly for cleanup, and relaunches cleanly via Windows Explorer
     bat_path = Path(tempfile.gettempdir()) / f"actualizar_nightbot_{os.getpid()}.bat"
     bat_content = (
         "@echo off\r\n"
         "setlocal\r\n"
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
         'set "_MEIPASS="\r\n'
         'set "_MEIPASS2="\r\n'
         'set "TCL_LIBRARY="\r\n'
         'set "TK_LIBRARY="\r\n'
         f'set "TARGET={current_exe}"\r\n'
-        f'set "TARGET_DIR={current_exe.parent}"\r\n'
         f'set "STAGED={staged_exe}"\r\n'
-        "for /L %%i in (1,1,20) do (\r\n"
+        "for /L %%i in (1,1,25) do (\r\n"
         "    timeout /t 1 /nobreak >nul\r\n"
         '    move /y "%STAGED%" "%TARGET%" >nul 2>&1\r\n'
         "    if not errorlevel 1 goto launch\r\n"
         ")\r\n"
         ":launch\r\n"
-        'start "" /D "%TARGET_DIR%" "%TARGET%"\r\n'
+        "timeout /t 2 /nobreak >nul\r\n"
+        'explorer.exe "%TARGET%"\r\n'
         'del "%~f0" >nul 2>&1\r\n'
     )
     bat_path.write_text(bat_content, encoding="utf-8")
 
+    clean_env = _build_clean_env()
+    clean_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
         subprocess, "DETACHED_PROCESS", 0
     )
     subprocess.Popen(
         ["cmd", "/c", str(bat_path)],
         creationflags=creation_flags,
-        env=_build_clean_env(),
+        env=clean_env,
         cwd=str(tempfile.gettempdir()),
         close_fds=True,
     )
