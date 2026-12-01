@@ -41,6 +41,8 @@ class AppConfig:
     auto_dj: bool = False
     sync_nightbot_queue: bool = True
     avoid_live_versions: bool = True
+    auto_connect: bool = False
+    auto_start: bool = False
     bot_usernames: list[str] = field(
         default_factory=lambda: [
             "streamelements",

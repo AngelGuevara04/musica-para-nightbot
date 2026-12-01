@@ -125,6 +125,8 @@ class SongRequesterApp(ctk.CTk):
         self.after(SCHEDULER_TICK_MS, self._tick_scheduler)
         if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
             self.after(600, lambda: self._refresh_nightbot_async(force=True))
+        if self.config_data.auto_connect and self._has_twitch_credentials():
+            self.after(900, self._auto_connect_on_startup)
         self.after(4500, lambda: self._check_updates_async(manual=False))
 
         self.log("Aplicación lista. Busca canciones por nombre o explora Recomendaciones.")
@@ -569,7 +571,23 @@ class SongRequesterApp(ctk.CTk):
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
-        self.cfg_avoid_live.pack(anchor="w", padx=12, pady=(6, 10))
+        self.cfg_avoid_live.pack(anchor="w", padx=12, pady=6)
+
+        self.cfg_auto_connect = ctk.CTkSwitch(
+            opts_card,
+            text="Conectar automáticamente a Twitch al abrir la aplicación",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_auto_connect.pack(anchor="w", padx=12, pady=6)
+
+        self.cfg_auto_start = ctk.CTkSwitch(
+            opts_card,
+            text="Iniciar envío automático / Auto-DJ automáticamente al conectar",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_auto_start.pack(anchor="w", padx=12, pady=(6, 10))
 
         btn_bar = ctk.CTkFrame(scroll, fg_color="transparent")
         btn_bar.grid(row=row, column=0, columnspan=2, padx=10, pady=(4, 12), sticky="ew")
@@ -932,6 +950,16 @@ class SongRequesterApp(ctk.CTk):
             if self.config_data.avoid_live_versions
             else self.cfg_avoid_live.deselect
         )()
+        (
+            self.cfg_auto_connect.select
+            if self.config_data.auto_connect
+            else self.cfg_auto_connect.deselect
+        )()
+        (
+            self.cfg_auto_start.select
+            if self.config_data.auto_start
+            else self.cfg_auto_start.deselect
+        )()
 
     def _save_config_from_form(self) -> None:
         try:
@@ -956,6 +984,8 @@ class SongRequesterApp(ctk.CTk):
         self.config_data.auto_dj = bool(self.cfg_auto_dj.get())
         self.config_data.sync_nightbot_queue = bool(self.cfg_sync_nightbot.get())
         self.config_data.avoid_live_versions = bool(self.cfg_avoid_live.get())
+        self.config_data.auto_connect = bool(self.cfg_auto_connect.get())
+        self.config_data.auto_start = bool(self.cfg_auto_start.get())
 
         save_config(self.config_data)
         self._update_channel_pill()
@@ -1055,6 +1085,19 @@ class SongRequesterApp(ctk.CTk):
                 hover_color=TWITCH_PURPLE_HOVER,
             )
 
+    def _has_twitch_credentials(self) -> bool:
+        return bool(
+            self.config_data.normalized_channel()
+            and self.config_data.normalized_username()
+            and self.config_data.normalized_token()
+        )
+
+    def _auto_connect_on_startup(self) -> None:
+        if self.irc.is_connected or not self._has_twitch_credentials():
+            return
+        self.log("Conectando automáticamente a Twitch...")
+        self._connect_twitch(silent_errors=True)
+
     def _toggle_connection(self) -> None:
         if self.irc.is_connected:
             self.irc.disconnect()
@@ -1062,11 +1105,7 @@ class SongRequesterApp(ctk.CTk):
 
         self._save_config_from_form()
 
-        if (
-            not self.config_data.normalized_channel()
-            or not self.config_data.normalized_username()
-            or not self.config_data.normalized_token()
-        ):
+        if not self._has_twitch_credentials():
             self.tabs.set("⚙️ Configuración")
             messagebox.showwarning(
                 "Datos incompletos",
@@ -1074,6 +1113,9 @@ class SongRequesterApp(ctk.CTk):
             )
             return
 
+        self._connect_twitch(silent_errors=False)
+
+    def _connect_twitch(self, silent_errors: bool = False) -> None:
         self.connect_btn.configure(state="disabled")
 
         def worker() -> None:
@@ -1084,14 +1126,24 @@ class SongRequesterApp(ctk.CTk):
                     channel=self.config_data.channel,
                     bot_usernames=self.config_data.bot_usernames,
                 )
+                self.after(0, self._on_twitch_connected)
             except Exception as exc:
                 self.after(0, self.log, f"Error al conectar: {exc}")
                 self.after(0, self._update_connection_ui, False, "Error de conexión")
-                self.after(0, lambda e=exc: messagebox.showerror("Error de conexión", str(e)))
+                if not silent_errors:
+                    self.after(0, lambda e=exc: messagebox.showerror("Error de conexión", str(e)))
             finally:
                 self.after(0, lambda: self.connect_btn.configure(state="normal"))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_twitch_connected(self) -> None:
+        if (
+            self.config_data.auto_start
+            and not self.auto_running
+            and (self.queue or self.config_data.auto_dj)
+        ):
+            self._toggle_auto()
 
     # ------------------------------------------------------------------
     # YouTube Search & Recommendations
