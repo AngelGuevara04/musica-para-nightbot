@@ -12,7 +12,13 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from config import AppConfig, load_config, load_queue_backup, save_config, save_queue_backup
-from nightbot_service import NightbotQueueState, NightbotService
+from nightbot_service import (
+    NIGHTBOT_REDIRECT_URI,
+    NightbotAPIError,
+    NightbotQueueState,
+    NightbotService,
+    NightbotTokenBundle,
+)
 from twitch_client import TwitchIRCClient
 from updater import (
     APP_VERSION,
@@ -103,6 +109,7 @@ class SongRequesterApp(ctk.CTk):
         self._log_line_count: int = 0
         self._available_update: UpdateInfo | None = None
         self._checking_updates: bool = False
+        self._nightbot_logging_in: bool = False
 
         self.auto_running: bool = False
         self.next_send_at: float | None = None
@@ -116,22 +123,30 @@ class SongRequesterApp(ctk.CTk):
         self._load_config_into_form()
         self._update_channel_pill()
         self._refresh_queue_ui(force=True)
-        self._update_connection_ui(
-            False,
-            "Modo simulación" if self.config_data.dry_run else "Desconectado",
-        )
+        self._sync_header_status()
+
+        # First-time setup helper: jump straight to guided Settings if not configured yet
+        if not self.config_data.normalized_channel() or (
+            not self.config_data.owner_mode and not self.config_data.oauth_token and not self.config_data.dry_run
+        ) or (
+            self.config_data.owner_mode and not self.config_data.nightbot_access_token and not self.config_data.dry_run
+        ):
+            self.tabs.set("⚙️ Configuración")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(SCHEDULER_TICK_MS, self._tick_scheduler)
         if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
             self.after(600, lambda: self._refresh_nightbot_async(force=True))
-        if self.config_data.auto_connect and self._has_twitch_credentials():
+        if self.config_data.owner_mode:
+            if self.config_data.auto_start and self._has_nightbot_session():
+                self.after(1100, self._on_twitch_connected)
+        elif self.config_data.auto_connect and self._has_twitch_credentials():
             self.after(900, self._auto_connect_on_startup)
         self.after(4500, lambda: self._check_updates_async(manual=False))
 
         self.log("Aplicación lista. Busca canciones por nombre o explora Recomendaciones.")
-        if not self.config_data.channel or not self.config_data.oauth_token:
-            self.log("Tip: Configura el canal de tu amigo y tu token OAuth en ⚙️ Configuración.")
+        if not self.config_data.channel:
+            self.log("👋 Bienvenido: elige si eres espectador o dueño del stream en ⚙️ Configuración.")
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -443,15 +458,7 @@ class SongRequesterApp(ctk.CTk):
     def _build_config_tab(self) -> None:
         scroll = ctk.CTkScrollableFrame(self.tab_config, fg_color="transparent")
         scroll.pack(fill="both", expand=True, padx=6, pady=6)
-        scroll.grid_columnconfigure(1, weight=1)
-
-        row = 0
-
-        def add_label(text: str) -> None:
-            nonlocal row
-            ctk.CTkLabel(scroll, text=text, font=self.f_reg_12, anchor="w").grid(
-                row=row, column=0, padx=(10, 12), pady=6, sticky="w"
-            )
+        scroll.grid_columnconfigure(0, weight=1)
 
         def mk_entry(parent: ctk.CTkBaseClass, placeholder: str, show: str = "") -> ctk.CTkEntry:
             return ctk.CTkEntry(
@@ -460,24 +467,111 @@ class SongRequesterApp(ctk.CTk):
                 show=show,
                 height=34,
                 corner_radius=8,
-                fg_color=APP_BG,
+                fg_color=PANEL_BG,
                 border_color=CARD_BORDER,
                 font=self.f_reg_12,
             )
 
-        add_label("Canal de tu amigo (Twitch):")
-        self.cfg_channel = mk_entry(scroll, "ej: prynz77mx")
-        self.cfg_channel.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        # ---- CARD 0: Dynamic Mode Selector ("¿Eres el dueño del stream?") ----
+        mode_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=TWITCH_PURPLE,
+            corner_radius=10,
+        )
+        mode_card.grid(row=0, column=0, padx=8, pady=(4, 8), sticky="ew")
+        mode_card.grid_columnconfigure(0, weight=1)
 
-        add_label("Tu usuario de Twitch:")
-        self.cfg_username = mk_entry(scroll, "ej: tu_usuario")
-        self.cfg_username.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        ctk.CTkLabel(
+            mode_card,
+            text="¿Cómo vas a usar la app?  (¿Eres el dueño del stream?)",
+            font=self.f_bold_13,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=0, padx=12, pady=(10, 6), sticky="ew")
 
-        add_label("Token OAuth de chat:")
-        token_box = ctk.CTkFrame(scroll, fg_color="transparent")
-        token_box.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
+        self._mode_viewer_label = "💬 Soy espectador (chat)"
+        self._mode_owner_label = "👑 Dueño del stream (sin chat)"
+        self.mode_selector = ctk.CTkSegmentedButton(
+            mode_card,
+            values=[self._mode_viewer_label, self._mode_owner_label],
+            selected_color=TWITCH_PURPLE,
+            selected_hover_color=TWITCH_PURPLE_HOVER,
+            unselected_color=PANEL_BG,
+            unselected_hover_color=ITEM_BG,
+            font=self.f_bold_12,
+            height=34,
+            command=self._on_mode_changed,
+        )
+        self.mode_selector.grid(row=1, column=0, padx=12, pady=(0, 6), sticky="ew")
+
+        self.mode_desc_lbl = ctk.CTkLabel(
+            mode_card,
+            text="",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+            wraplength=520,
+            justify="left",
+        )
+        self.mode_desc_lbl.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="ew")
+
+        # ---- STEP 1: Twitch Channel (common to both modes) ----
+        ch_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        ch_card.grid(row=1, column=0, padx=8, pady=(0, 8), sticky="ew")
+        ch_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            ch_card,
+            text="Paso 1 • Canal de Twitch",
+            font=self.f_bold_12,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, padx=12, pady=(8, 4), sticky="ew")
+
+        ctk.CTkLabel(ch_card, text="Nombre del canal:", font=self.f_reg_12, anchor="w").grid(
+            row=1, column=0, padx=(12, 10), pady=(0, 10), sticky="w"
+        )
+        self.cfg_channel = mk_entry(ch_card, "ej: prynz77mx  (sin # ni enlaces)")
+        self.cfg_channel.grid(row=1, column=1, padx=(0, 12), pady=(0, 10), sticky="ew")
+
+        # ---- STEP 2A: Viewer Mode Card (Twitch Chat) ----
+        self.viewer_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        self.viewer_card.grid(row=2, column=0, padx=8, pady=(0, 8), sticky="ew")
+        self.viewer_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            self.viewer_card,
+            text="Paso 2 • Tu cuenta de Twitch (para mandar !songs request en el chat)",
+            font=self.f_bold_12,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, padx=12, pady=(8, 6), sticky="ew")
+
+        ctk.CTkLabel(self.viewer_card, text="Tu usuario de Twitch:", font=self.f_reg_12, anchor="w").grid(
+            row=1, column=0, padx=(12, 10), pady=5, sticky="w"
+        )
+        self.cfg_username = mk_entry(self.viewer_card, "ej: tu_usuario")
+        self.cfg_username.grid(row=1, column=1, padx=(0, 12), pady=5, sticky="ew")
+
+        ctk.CTkLabel(self.viewer_card, text="Token de chat:", font=self.f_reg_12, anchor="w").grid(
+            row=2, column=0, padx=(12, 10), pady=5, sticky="w"
+        )
+        token_box = ctk.CTkFrame(self.viewer_card, fg_color="transparent")
+        token_box.grid(row=2, column=1, padx=(0, 12), pady=5, sticky="ew")
         token_box.grid_columnconfigure(0, weight=1)
 
         self.cfg_token = mk_entry(token_box, "oauth:xxxxxxxx...", show="*")
@@ -487,7 +581,7 @@ class SongRequesterApp(ctk.CTk):
         self.toggle_token_btn = ctk.CTkButton(
             token_box,
             text="Ver",
-            width=54,
+            width=48,
             height=34,
             corner_radius=8,
             font=self.f_reg_11,
@@ -499,38 +593,221 @@ class SongRequesterApp(ctk.CTk):
 
         ctk.CTkButton(
             token_box,
-            text="¿Cómo obtener?",
-            width=120,
+            text="🔑 Conseguir token",
+            width=128,
             height=34,
             corner_radius=8,
             font=self.f_bold_11,
-            fg_color=BTN_SECONDARY,
-            hover_color=TWITCH_PURPLE,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
             command=self._show_token_help,
         ).grid(row=0, column=2)
-        row += 1
 
-        add_label("Comando del bot:")
-        self.cfg_command = mk_entry(scroll, "!songs request")
-        self.cfg_command.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        ctk.CTkLabel(self.viewer_card, text="Comando del bot:", font=self.f_reg_12, anchor="w").grid(
+            row=3, column=0, padx=(12, 10), pady=(5, 10), sticky="w"
+        )
+        self.cfg_command = mk_entry(self.viewer_card, "!songs request")
+        self.cfg_command.grid(row=3, column=1, padx=(0, 12), pady=(5, 10), sticky="ew")
 
-        add_label("Intervalo automático (seg):")
-        self.cfg_interval = mk_entry(scroll, "180 (3 minutos)")
-        self.cfg_interval.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        # ---- STEP 2B: Owner Mode Card (Direct Nightbot OAuth2 - Silent!) ----
+        self.owner_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=SUCCESS_GREEN,
+            corner_radius=10,
+        )
+        self.owner_card.grid(row=3, column=0, padx=8, pady=(0, 8), sticky="ew")
+        self.owner_card.grid_columnconfigure(1, weight=1)
 
-        add_label("Reintento si cola llena (seg):")
-        self.cfg_retry = mk_entry(scroll, "45")
-        self.cfg_retry.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        owner_top = ctk.CTkFrame(self.owner_card, fg_color="transparent")
+        owner_top.grid(row=0, column=0, columnspan=2, padx=12, pady=(8, 4), sticky="ew")
+        owner_top.grid_columnconfigure(0, weight=1)
 
-        add_label("Duración máx. sugerida (min):")
-        self.cfg_max_dur = mk_entry(scroll, "8")
-        self.cfg_max_dur.grid(row=row, column=1, padx=10, pady=6, sticky="ew")
-        row += 1
+        ctk.CTkLabel(
+            owner_top,
+            text="Paso 2 • Conecta directo con Nightbot (sin mandar mensajes al chat)",
+            font=self.f_bold_12,
+            text_color=SUCCESS_GREEN,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
 
-        # Options card
+        self.nb_logout_btn = ctk.CTkButton(
+            owner_top,
+            text="Cerrar sesión",
+            width=96,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color="#4C2026",
+            hover_color=DANGER_RED,
+            command=self._nightbot_logout,
+        )
+
+        self.nb_auth_status_lbl = ctk.CTkLabel(
+            self.owner_card,
+            text="⚪ Aún no has iniciado sesión en Nightbot",
+            font=self.f_bold_11,
+            text_color=TEXT_MUTED,
+            fg_color=PANEL_BG,
+            corner_radius=7,
+            padx=10,
+            pady=5,
+            anchor="w",
+        )
+        self.nb_auth_status_lbl.grid(row=1, column=0, columnspan=2, padx=12, pady=(2, 8), sticky="ew")
+
+        # Super-simple 3-step guide box
+        guide = ctk.CTkFrame(self.owner_card, fg_color=PANEL_BG, corner_radius=8)
+        guide.grid(row=2, column=0, columnspan=2, padx=12, pady=(0, 8), sticky="ew")
+        guide.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            guide,
+            text=(
+                "Solo se hace 1 vez (toma 30 segundos):\n"
+                "1) Pulsa '🌐 Abrir Nightbot' y dale a '+ New Application' (ponle cualquier nombre).\n"
+                "2) En el campo 'Redirect URIs' pega este enlace exacto y guarda:"
+            ),
+            font=self.f_reg_11,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+            justify="left",
+            wraplength=500,
+        ).grid(row=0, column=0, columnspan=2, padx=10, pady=(8, 4), sticky="ew")
+
+        redir_row = ctk.CTkFrame(guide, fg_color="transparent")
+        redir_row.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 6), sticky="ew")
+        redir_row.grid_columnconfigure(0, weight=1)
+
+        redir_entry = ctk.CTkEntry(
+            redir_row,
+            height=28,
+            fg_color=APP_BG,
+            border_color=CARD_BORDER,
+            font=self.f_bold_11,
+        )
+        redir_entry.insert(0, NIGHTBOT_REDIRECT_URI)
+        redir_entry.configure(state="readonly")
+        redir_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        self.copy_redir_btn = ctk.CTkButton(
+            redir_row,
+            text="📋 Copiar enlace",
+            width=112,
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=self._copy_redirect_uri,
+        )
+        self.copy_redir_btn.grid(row=0, column=1, padx=(0, 6))
+
+        ctk.CTkButton(
+            redir_row,
+            text="🌐 Abrir Nightbot",
+            width=118,
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=lambda: webbrowser.open("https://nightbot.tv/account/applications"),
+        ).grid(row=0, column=2)
+
+        ctk.CTkLabel(
+            guide,
+            text="3) Copia el Client ID y Client Secret que te da Nightbot, pégalos abajo y pulsa 'Iniciar sesión':",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+            wraplength=500,
+            justify="left",
+        ).grid(row=2, column=0, columnspan=2, padx=10, pady=(0, 8), sticky="ew")
+
+        ctk.CTkLabel(self.owner_card, text="Client ID:", font=self.f_reg_12, anchor="w").grid(
+            row=3, column=0, padx=(12, 10), pady=4, sticky="w"
+        )
+        self.cfg_nb_client_id = mk_entry(self.owner_card, "Pega aquí tu Client ID de Nightbot")
+        self.cfg_nb_client_id.grid(row=3, column=1, padx=(0, 12), pady=4, sticky="ew")
+
+        ctk.CTkLabel(self.owner_card, text="Client Secret:", font=self.f_reg_12, anchor="w").grid(
+            row=4, column=0, padx=(12, 10), pady=4, sticky="w"
+        )
+        secret_row = ctk.CTkFrame(self.owner_card, fg_color="transparent")
+        secret_row.grid(row=4, column=1, padx=(0, 12), pady=4, sticky="ew")
+        secret_row.grid_columnconfigure(0, weight=1)
+
+        self.cfg_nb_client_secret = mk_entry(secret_row, "Pega aquí tu Client Secret de Nightbot", show="*")
+        self.cfg_nb_client_secret.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+
+        self._nb_secret_visible = False
+        self.toggle_nb_secret_btn = ctk.CTkButton(
+            secret_row,
+            text="Ver",
+            width=48,
+            height=34,
+            corner_radius=8,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._toggle_nb_secret_visibility,
+        )
+        self.toggle_nb_secret_btn.grid(row=0, column=1)
+
+        self.nb_login_btn = ctk.CTkButton(
+            self.owner_card,
+            text="🚀 Iniciar sesión con Nightbot (en el navegador)",
+            height=38,
+            corner_radius=9,
+            font=self.f_bold_13,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=self._start_nightbot_oauth,
+        )
+        self.nb_login_btn.grid(row=5, column=0, columnspan=2, padx=12, pady=(8, 12), sticky="ew")
+
+        # ---- STEP 3: Timings & Smart Options ----
+        timing_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        timing_card.grid(row=4, column=0, padx=8, pady=(0, 8), sticky="ew")
+        for col in range(3):
+            timing_card.grid_columnconfigure(col, weight=1)
+
+        ctk.CTkLabel(
+            timing_card,
+            text="Paso 3 • Tiempos y preferencias",
+            font=self.f_bold_12,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=3, padx=12, pady=(8, 4), sticky="ew")
+
+        ctk.CTkLabel(timing_card, text="Intervalo (seg):", font=self.f_reg_11, text_color=TEXT_MUTED).grid(
+            row=1, column=0, padx=12, sticky="w"
+        )
+        ctk.CTkLabel(timing_card, text="Reintento cola llena (seg):", font=self.f_reg_11, text_color=TEXT_MUTED).grid(
+            row=1, column=1, padx=8, sticky="w"
+        )
+        ctk.CTkLabel(timing_card, text="Duración máx. (min):", font=self.f_reg_11, text_color=TEXT_MUTED).grid(
+            row=1, column=2, padx=12, sticky="w"
+        )
+
+        self.cfg_interval = mk_entry(timing_card, "180")
+        self.cfg_interval.grid(row=2, column=0, padx=(12, 6), pady=(2, 10), sticky="ew")
+
+        self.cfg_retry = mk_entry(timing_card, "45")
+        self.cfg_retry.grid(row=2, column=1, padx=6, pady=(2, 10), sticky="ew")
+
+        self.cfg_max_dur = mk_entry(timing_card, "8")
+        self.cfg_max_dur.grid(row=2, column=2, padx=(6, 12), pady=(2, 10), sticky="ew")
+
+        # Smart switches card
         opts_card = ctk.CTkFrame(
             scroll,
             fg_color=APP_BG,
@@ -538,28 +815,19 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        opts_card.grid(row=row, column=0, columnspan=2, padx=10, pady=(10, 10), sticky="ew")
-        row += 1
-
-        self.cfg_dry_run = ctk.CTkSwitch(
-            opts_card,
-            text="Modo simulación (prueba tiempos y cola sin mandar mensajes a Twitch)",
-            font=self.f_reg_12,
-            progress_color=TWITCH_PURPLE,
-        )
-        self.cfg_dry_run.pack(anchor="w", padx=12, pady=(10, 6))
+        opts_card.grid(row=5, column=0, padx=8, pady=(0, 8), sticky="ew")
 
         self.cfg_auto_dj = ctk.CTkSwitch(
             opts_card,
-            text="Auto-DJ: si la cola queda vacía, espera 10 seg y pide 1 sugerencia (tus canciones tienen prioridad)",
+            text="🤖 Auto-DJ: si la cola queda vacía, espera 10s y agrega 1 canción similar (tus canciones tienen prioridad)",
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
-        self.cfg_auto_dj.pack(anchor="w", padx=12, pady=6)
+        self.cfg_auto_dj.pack(anchor="w", padx=12, pady=(10, 6))
 
         self.cfg_sync_nightbot = ctk.CTkSwitch(
             opts_card,
-            text="Sincronizar con cola de Nightbot (Auto-DJ solo actúa si su cola llega a 0)",
+            text="📻 Ver y sincronizar la cola de Nightbot del stream (Auto-DJ solo actúa si llega a 0)",
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
@@ -567,7 +835,7 @@ class SongRequesterApp(ctk.CTk):
 
         self.cfg_avoid_live = ctk.CTkSwitch(
             opts_card,
-            text="Evitar versiones en vivo / conciertos (prioriza versiones grabadas de estudio)",
+            text="🎧 Evitar conciertos / versiones en vivo (prioriza grabaciones de estudio sin tiempos muertos)",
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
@@ -575,7 +843,7 @@ class SongRequesterApp(ctk.CTk):
 
         self.cfg_auto_connect = ctk.CTkSwitch(
             opts_card,
-            text="Conectar automáticamente a Twitch al abrir la aplicación",
+            text="⚡ Conectar automáticamente a Twitch al abrir la aplicación",
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
@@ -583,14 +851,22 @@ class SongRequesterApp(ctk.CTk):
 
         self.cfg_auto_start = ctk.CTkSwitch(
             opts_card,
-            text="Iniciar envío automático / Auto-DJ automáticamente al conectar",
+            text="▶ Iniciar modo automático / Auto-DJ automáticamente al abrir o conectar",
             font=self.f_reg_12,
             progress_color=TWITCH_PURPLE,
         )
-        self.cfg_auto_start.pack(anchor="w", padx=12, pady=(6, 10))
+        self.cfg_auto_start.pack(anchor="w", padx=12, pady=6)
+
+        self.cfg_dry_run = ctk.CTkSwitch(
+            opts_card,
+            text="🧪 Modo simulación (probar tiempos y cola sin enviar canciones reales)",
+            font=self.f_reg_12,
+            progress_color=TWITCH_PURPLE,
+        )
+        self.cfg_dry_run.pack(anchor="w", padx=12, pady=(6, 10))
 
         btn_bar = ctk.CTkFrame(scroll, fg_color="transparent")
-        btn_bar.grid(row=row, column=0, columnspan=2, padx=10, pady=(4, 12), sticky="ew")
+        btn_bar.grid(row=6, column=0, padx=8, pady=(4, 12), sticky="ew")
         btn_bar.grid_columnconfigure(0, weight=2)
         btn_bar.grid_columnconfigure(1, weight=1)
 
@@ -914,8 +1190,141 @@ class SongRequesterApp(ctk.CTk):
         return max(60, int(self.config_data.max_song_duration_minutes) * 60)
 
     # ------------------------------------------------------------------
-    # Config Form
+    # Config Form & Dynamic Mode Switching
     # ------------------------------------------------------------------
+    def _on_mode_changed(self, value: str) -> None:
+        is_owner = value == self._mode_owner_label
+        self.config_data.owner_mode = is_owner
+        self._apply_mode_visibility()
+        self._sync_header_status()
+
+    def _apply_mode_visibility(self) -> None:
+        is_owner = self.config_data.owner_mode
+        self.mode_selector.set(self._mode_owner_label if is_owner else self._mode_viewer_label)
+        if is_owner:
+            self.viewer_card.grid_remove()
+            self.owner_card.grid()
+            self.mode_desc_lbl.configure(
+                text="👑 Modo dueño del stream: evita pedir música por el chat. Las canciones entran directo a Nightbot en silencio.",
+                text_color=SUCCESS_GREEN,
+            )
+            self.cfg_auto_connect.pack_forget()
+        else:
+            self.owner_card.grid_remove()
+            self.viewer_card.grid()
+            self.mode_desc_lbl.configure(
+                text="💬 Modo espectador / amigo: envía el comando !songs request en el chat de Twitch del canal.",
+                text_color=TEXT_MUTED,
+            )
+            self.cfg_auto_connect.pack(anchor="w", padx=12, pady=6, before=self.cfg_auto_start)
+        self._refresh_nightbot_auth_badge()
+
+    def _refresh_nightbot_auth_badge(self) -> None:
+        if self._has_nightbot_session():
+            self.nb_auth_status_lbl.configure(
+                text="✅ Sesión activa en Nightbot — listo para enviar canciones directo sin usar el chat",
+                text_color=SUCCESS_GREEN,
+            )
+            self.nb_logout_btn.grid(row=0, column=1, sticky="e")
+            self.nb_login_btn.configure(text="🔄 Volver a iniciar sesión con Nightbot")
+        else:
+            self.nb_auth_status_lbl.configure(
+                text="⚪ Aún no has iniciado sesión en Nightbot (sigue los 3 pasos de abajo)",
+                text_color=WARN_AMBER,
+            )
+            self.nb_logout_btn.grid_forget()
+            self.nb_login_btn.configure(text="🚀 Iniciar sesión con Nightbot (en el navegador)")
+
+    def _copy_redirect_uri(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(NIGHTBOT_REDIRECT_URI)
+        self.copy_redir_btn.configure(text="✅ ¡Copiado!")
+        self.after(2000, lambda: self.copy_redir_btn.configure(text="📋 Copiar enlace"))
+
+    def _toggle_nb_secret_visibility(self) -> None:
+        self._nb_secret_visible = not self._nb_secret_visible
+        self.cfg_nb_client_secret.configure(show="" if self._nb_secret_visible else "*")
+        self.toggle_nb_secret_btn.configure(text="Ocultar" if self._nb_secret_visible else "Ver")
+
+    def _has_nightbot_session(self) -> bool:
+        return bool(self.config_data.nightbot_access_token.strip())
+
+    def _start_nightbot_oauth(self) -> None:
+        if self._nightbot_logging_in:
+            return
+        client_id = self.cfg_nb_client_id.get().strip()
+        client_secret = self.cfg_nb_client_secret.get().strip()
+        if not client_id or not client_secret:
+            messagebox.showwarning(
+                "Faltan datos de Nightbot",
+                "Primero pega tu Client ID y Client Secret de nightbot.tv/account/applications.",
+            )
+            return
+
+        # Persist channel & client credentials before starting login
+        self.config_data.owner_mode = True
+        self.config_data.channel = self.cfg_channel.get().strip().lstrip("#")
+        self.config_data.nightbot_client_id = client_id
+        self.config_data.nightbot_client_secret = client_secret
+        save_config(self.config_data)
+        self._update_channel_pill()
+
+        self._nightbot_logging_in = True
+        self.nb_login_btn.configure(state="disabled", text="⏳ Esperando autorización en tu navegador...")
+        self.log("Abriendo navegador para autorizar Nightbot...")
+
+        def worker() -> None:
+            try:
+                bundle = self.nightbot.run_oauth_login(
+                    client_id=client_id,
+                    client_secret=client_secret,
+                    open_browser_cb=webbrowser.open,
+                )
+                self.after(0, self._on_nightbot_login_success, bundle)
+            except Exception as exc:
+                self.after(0, self._on_nightbot_login_error, str(exc))
+            finally:
+                self.after(0, lambda: setattr(self, "_nightbot_logging_in", False))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_nightbot_login_success(self, bundle: NightbotTokenBundle) -> None:
+        self.config_data.nightbot_access_token = bundle.access_token
+        self.config_data.nightbot_refresh_token = bundle.refresh_token
+        self.config_data.nightbot_token_expires_at = bundle.expires_at
+        save_config(self.config_data)
+        self.nb_login_btn.configure(state="normal")
+        self._refresh_nightbot_auth_badge()
+        self._sync_header_status()
+        self.log("✅ ¡Sesión iniciada en Nightbot! Ahora tus canciones se agregan directo sin pasar por el chat.")
+        messagebox.showinfo(
+            "¡Listo!",
+            "Nightbot quedó conectado en modo silencioso.\n\nLas canciones se agregarán directo a tu reproductor sin mandar mensajes al chat.",
+        )
+        if self.config_data.auto_start and not self.auto_running and (self.queue or self.config_data.auto_dj):
+            self._toggle_auto()
+
+    def _on_nightbot_login_error(self, error_text: str) -> None:
+        self.nb_login_btn.configure(state="normal")
+        self._refresh_nightbot_auth_badge()
+        self.log(f"⚠️ Error al iniciar sesión con Nightbot: {error_text}")
+        messagebox.showerror(
+            "No se pudo conectar Nightbot",
+            f"Ocurrió un problema al iniciar sesión:\n{error_text}\n\n"
+            f"Verifica que en Nightbot hayas puesto exactamente este Redirect URI:\n{NIGHTBOT_REDIRECT_URI}",
+        )
+
+    def _nightbot_logout(self) -> None:
+        if not messagebox.askyesno("Cerrar sesión de Nightbot", "¿Quieres desconectar tu cuenta de Nightbot?"):
+            return
+        self.config_data.nightbot_access_token = ""
+        self.config_data.nightbot_refresh_token = ""
+        self.config_data.nightbot_token_expires_at = 0.0
+        save_config(self.config_data)
+        self._refresh_nightbot_auth_badge()
+        self._sync_header_status()
+        self.log("Sesión de Nightbot cerrada.")
+
     def _load_config_into_form(self) -> None:
         self.cfg_channel.delete(0, "end")
         self.cfg_channel.insert(0, self.config_data.channel)
@@ -928,6 +1337,12 @@ class SongRequesterApp(ctk.CTk):
 
         self.cfg_command.delete(0, "end")
         self.cfg_command.insert(0, self.config_data.command_prefix or "!songs request")
+
+        self.cfg_nb_client_id.delete(0, "end")
+        self.cfg_nb_client_id.insert(0, self.config_data.nightbot_client_id)
+
+        self.cfg_nb_client_secret.delete(0, "end")
+        self.cfg_nb_client_secret.insert(0, self.config_data.nightbot_client_secret)
 
         self.cfg_interval.delete(0, "end")
         self.cfg_interval.insert(0, str(self.config_data.interval_seconds))
@@ -960,6 +1375,7 @@ class SongRequesterApp(ctk.CTk):
             if self.config_data.auto_start
             else self.cfg_auto_start.deselect
         )()
+        self._apply_mode_visibility()
 
     def _save_config_from_form(self) -> None:
         try:
@@ -973,10 +1389,13 @@ class SongRequesterApp(ctk.CTk):
             )
             return
 
+        self.config_data.owner_mode = self.mode_selector.get() == self._mode_owner_label
         self.config_data.channel = self.cfg_channel.get().strip().lstrip("#")
         self.config_data.username = self.cfg_username.get().strip().lstrip("@")
         self.config_data.oauth_token = self.cfg_token.get().strip()
         self.config_data.command_prefix = self.cfg_command.get().strip() or "!songs request"
+        self.config_data.nightbot_client_id = self.cfg_nb_client_id.get().strip()
+        self.config_data.nightbot_client_secret = self.cfg_nb_client_secret.get().strip()
         self.config_data.interval_seconds = interval
         self.config_data.retry_delay_seconds = retry
         self.config_data.max_song_duration_minutes = max_dur
@@ -989,12 +1408,10 @@ class SongRequesterApp(ctk.CTk):
 
         save_config(self.config_data)
         self._update_channel_pill()
+        self._apply_mode_visibility()
+        self._sync_header_status()
         self.log("Configuración guardada.")
         self._refresh_queue_ui(force=True)
-        if self.config_data.dry_run and not self.irc.is_connected:
-            self._update_connection_ui(False, "Modo simulación")
-        elif not self.irc.is_connected:
-            self._update_connection_ui(False, "Desconectado")
         if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
             self._refresh_nightbot_async(force=True)
 
@@ -1052,9 +1469,58 @@ class SongRequesterApp(ctk.CTk):
         ).pack(side="right")
 
     # ------------------------------------------------------------------
-    # Twitch Connection
+    # Twitch / Nightbot Connection Header
     # ------------------------------------------------------------------
+    def _sync_header_status(self) -> None:
+        if self.config_data.owner_mode:
+            if self._has_nightbot_session():
+                ch = self.config_data.normalized_channel()
+                label = f"● Nightbot Directo (#{ch})" if ch else "● Nightbot Directo (Sin chat)"
+                self.status_badge.configure(
+                    text=label,
+                    text_color=SUCCESS_GREEN,
+                    fg_color="#12281D",
+                )
+                self.connect_btn.configure(
+                    text="👑 Cuenta Nightbot",
+                    fg_color=BTN_SECONDARY,
+                    hover_color=BTN_SECONDARY_HOVER,
+                )
+            elif self.config_data.dry_run:
+                self.status_badge.configure(
+                    text="● Modo simulación",
+                    text_color=WARN_AMBER,
+                    fg_color="#2A2112",
+                )
+                self.connect_btn.configure(
+                    text="👑 Conectar Nightbot",
+                    fg_color="#1E6B47",
+                    hover_color="#228B5A",
+                )
+            else:
+                self.status_badge.configure(
+                    text="● Falta iniciar sesión Nightbot",
+                    text_color=WARN_AMBER,
+                    fg_color="#2A2112",
+                )
+                self.connect_btn.configure(
+                    text="👑 Conectar Nightbot",
+                    fg_color="#1E6B47",
+                    hover_color="#228B5A",
+                )
+            return
+
+        if self.irc.is_connected:
+            self._update_connection_ui(True, f"Conectado a #{self.irc.channel}")
+        elif self.config_data.dry_run:
+            self._update_connection_ui(False, "Modo simulación")
+        else:
+            self._update_connection_ui(False, "Desconectado")
+
     def _update_connection_ui(self, connected: bool, status_text: str) -> None:
+        if self.config_data.owner_mode:
+            self._sync_header_status()
+            return
         if connected:
             self.status_badge.configure(
                 text=f"● {status_text}",
@@ -1093,12 +1559,18 @@ class SongRequesterApp(ctk.CTk):
         )
 
     def _auto_connect_on_startup(self) -> None:
-        if self.irc.is_connected or not self._has_twitch_credentials():
+        if self.config_data.owner_mode or self.irc.is_connected or not self._has_twitch_credentials():
             return
         self.log("Conectando automáticamente a Twitch...")
         self._connect_twitch(silent_errors=True)
 
     def _toggle_connection(self) -> None:
+        if self.config_data.owner_mode:
+            self.tabs.set("⚙️ Configuración")
+            if not self._has_nightbot_session() and self.cfg_nb_client_id.get().strip() and self.cfg_nb_client_secret.get().strip():
+                self._start_nightbot_oauth()
+            return
+
         if self.irc.is_connected:
             self.irc.disconnect()
             return
@@ -1109,7 +1581,7 @@ class SongRequesterApp(ctk.CTk):
             self.tabs.set("⚙️ Configuración")
             messagebox.showwarning(
                 "Datos incompletos",
-                "Completa el canal de tu amigo, tu usuario de Twitch y tu token OAuth en ⚙️ Configuración.",
+                "Completa el canal de Twitch, tu usuario y tu token OAuth en ⚙️ Configuración.",
             )
             return
 
@@ -1812,7 +2284,16 @@ class SongRequesterApp(ctk.CTk):
     # Auto-Sender & Bot Feedback
     # ------------------------------------------------------------------
     def _can_send(self) -> bool:
-        return self.config_data.dry_run or self.irc.is_connected
+        if self.config_data.dry_run:
+            return True
+        if self.config_data.owner_mode:
+            return self._has_nightbot_session()
+        return self.irc.is_connected
+
+    def _not_connected_message(self) -> str:
+        if self.config_data.owner_mode:
+            return "Inicia sesión con Nightbot en ⚙️ Configuración (Paso 2) o activa el Modo simulación."
+        return "Conéctate a Twitch primero (botón superior derecho) o activa el Modo simulación en ⚙️ Configuración."
 
     def _toggle_auto(self) -> None:
         if self.auto_running:
@@ -1830,10 +2311,7 @@ class SongRequesterApp(ctk.CTk):
             return
 
         if not self._can_send():
-            messagebox.showwarning(
-                "Sin conexión",
-                "Conéctate a Twitch primero (botón superior derecho) o activa el Modo simulación en Configuración.",
-            )
+            messagebox.showwarning("Sin conexión", self._not_connected_message())
             return
 
         if not self.queue and not self.config_data.auto_dj:
@@ -1856,14 +2334,12 @@ class SongRequesterApp(ctk.CTk):
             fg_color="#B45309",
             hover_color="#D97706",
         )
-        self.log(f"Envío automático iniciado (cada {self.config_data.interval_seconds}s).")
+        mode_tag = "modo silencioso Nightbot" if self.config_data.owner_mode else "chat de Twitch"
+        self.log(f"Envío automático iniciado ({mode_tag}, cada {self.config_data.interval_seconds}s).")
 
     def _send_next_now(self) -> None:
         if not self._can_send():
-            messagebox.showwarning(
-                "Sin conexión",
-                "Conéctate a Twitch primero o activa el Modo simulación en Configuración.",
-            )
+            messagebox.showwarning("Sin conexión", self._not_connected_message())
             return
         if not self.queue:
             if self.config_data.auto_dj:
@@ -1882,6 +2358,21 @@ class SongRequesterApp(ctk.CTk):
         song = self.queue.pop(0)
         self._save_queue()
         self._refresh_queue_ui()
+
+        # Owner Mode: silent direct Nightbot API (ZERO Twitch chat messages!)
+        if self.config_data.owner_mode:
+            if self.config_data.dry_run and not self._has_nightbot_session():
+                self.log(f"[SIMULACIÓN SIN CHAT] Agregaría directo a Nightbot: {song.title} ({song.url})")
+                self.last_sent_song = song
+                self.last_sent_time = time.time()
+                self._record_history(song.video_id)
+                return
+
+            self.last_sent_song = song
+            self.last_sent_time = time.time()
+            self._record_history(song.video_id)
+            self._dispatch_via_nightbot_api(song)
+            return
 
         prefix = (self.config_data.command_prefix or "!songs request").strip()
         cmd = f"{prefix} {song.url}"
@@ -1904,6 +2395,72 @@ class SongRequesterApp(ctk.CTk):
         self._record_history(song.video_id)
         if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
             self.after(3500, lambda: self._refresh_nightbot_async(force=True))
+
+    def _dispatch_via_nightbot_api(self, song: SongItem) -> None:
+        """Send song directly to Nightbot queue on a background thread with automatic token refresh."""
+        cfg = self.config_data
+        token = cfg.nightbot_access_token
+        refresh_tok = cfg.nightbot_refresh_token
+        client_id = cfg.nightbot_client_id
+        client_secret = cfg.nightbot_client_secret
+        expires_at = cfg.nightbot_token_expires_at
+
+        def worker() -> None:
+            nonlocal token
+            try:
+                # Auto-refresh proactively if token is expired or near expiration
+                if (
+                    expires_at > 0
+                    and time.time() >= expires_at
+                    and refresh_tok
+                    and client_id
+                    and client_secret
+                ):
+                    bundle = self.nightbot.refresh_access_token(client_id, client_secret, refresh_tok)
+                    token = bundle.access_token
+                    self.after(0, self._store_refreshed_nightbot_token, bundle)
+
+                try:
+                    self.nightbot.add_song_to_queue(song.url, token)
+                except NightbotAPIError as api_err:
+                    if api_err.status_code == 401 and refresh_tok and client_id and client_secret:
+                        bundle = self.nightbot.refresh_access_token(client_id, client_secret, refresh_tok)
+                        token = bundle.access_token
+                        self.after(0, self._store_refreshed_nightbot_token, bundle)
+                        self.nightbot.add_song_to_queue(song.url, token)
+                    else:
+                        raise
+
+                self.after(0, self.log, f"🔇 [Directo a Nightbot] Agregada sin chat: {song.title}")
+                if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+                    self.after(1500, lambda: self._refresh_nightbot_async(force=True))
+            except NightbotAPIError as api_err:
+                if api_err.status_code == 401:
+                    self.after(
+                        0,
+                        self.log,
+                        "⚠️ Tu sesión de Nightbot expiró. Vuelve a iniciar sesión en ⚙️ Configuración.",
+                    )
+                else:
+                    self.after(0, self.log, f"⚠️ Nightbot rechazó '{song.title}': {api_err}")
+            except Exception as exc:
+                # Put song back at front on network error
+                def requeue() -> None:
+                    self.queue.insert(0, song)
+                    self._save_queue()
+                    self._refresh_queue_ui()
+                    self.log(f"⚠️ Error de red enviando a Nightbot (se reintentará): {exc}")
+
+                self.after(0, requeue)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _store_refreshed_nightbot_token(self, bundle: NightbotTokenBundle) -> None:
+        self.config_data.nightbot_access_token = bundle.access_token
+        self.config_data.nightbot_refresh_token = bundle.refresh_token
+        self.config_data.nightbot_token_expires_at = bundle.expires_at
+        save_config(self.config_data)
+        self.log("🔄 Token de Nightbot renovado automáticamente.")
 
     def _handle_bot_feedback(self, kind: str, text: str) -> None:
         if kind == "success":

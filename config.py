@@ -43,6 +43,12 @@ class AppConfig:
     avoid_live_versions: bool = True
     auto_connect: bool = False
     auto_start: bool = False
+    owner_mode: bool = False
+    nightbot_client_id: str = ""
+    nightbot_client_secret: str = ""
+    nightbot_access_token: str = ""
+    nightbot_refresh_token: str = ""
+    nightbot_token_expires_at: float = 0.0
     bot_usernames: list[str] = field(
         default_factory=lambda: [
             "streamelements",

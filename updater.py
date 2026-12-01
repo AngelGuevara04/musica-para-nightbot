@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "AngelGuevara04/musica-para-nightbot"
 EXE_ASSET_NAME = "MusicaParaNightbot.exe"
 USER_AGENT = f"MusicaParaNightbot/{APP_VERSION}"
