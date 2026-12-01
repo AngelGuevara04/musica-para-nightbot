@@ -53,9 +53,11 @@ TEXT_PRIMARY = "#F3F4F6"
 TEXT_MUTED = "#9898B0"
 
 AUTO_DJ_LEAD_SECONDS = 10
+AUTO_DJ_PREFETCH_SECONDS = 22
+NIGHTBOT_POLL_FAST = 5.0
 NIGHTBOT_POLL_ACTIVE = 12.0
 NIGHTBOT_POLL_IDLE = 25.0
-AUTO_DJ_POST_SEND_GUARD = 20.0
+AUTO_DJ_POST_SEND_GUARD = 15.0
 SCHEDULER_TICK_MS = 1000
 MAX_LOG_LINES = 200
 MAX_HISTORY_IDS = 500
@@ -2828,37 +2830,76 @@ class SongRequesterApp(ctk.CTk):
                 self._set_timer_display(f"📻 Verificando cola del stream... ({wait_s}s)", WARN_AMBER)
                 return
 
-            if self._auto_dj_send_at is None:
-                self._auto_dj_send_at = now + AUTO_DJ_LEAD_SECONDS
+            # Compute exact remaining seconds on the currently playing Nightbot track
+            song_rem = nb.current_song.remaining_seconds(now) if nb.current_song else 0.0
 
-            remaining = max(0, int(self._auto_dj_send_at - now))
-            if not self.queue:
-                if (
-                    remaining <= AUTO_DJ_LEAD_SECONDS
-                    and not self._busy_refill
-                    and (now - self._last_auto_dj_attempt >= 8.0)
-                ):
-                    self._trigger_auto_dj_refill(send_after=(remaining == 0))
-                self._set_timer_display(
-                    f"🤖 Stream sin cola • Auto-DJ en {remaining:02d}s (agrega canción para prioridad)",
-                    WARN_AMBER,
-                )
+            if song_rem is None:
+                # Track duration unknown -> fallback to 10s priority window
+                if self._auto_dj_send_at is None:
+                    self._auto_dj_send_at = now + AUTO_DJ_LEAD_SECONDS
+                time_to_send = max(0.0, self._auto_dj_send_at - now)
+                should_prefetch = time_to_send <= AUTO_DJ_LEAD_SECONDS
+                should_send = time_to_send <= 0.0
+                status_prefix = "🤖 Stream sin cola"
             else:
-                if now >= self._auto_dj_send_at:
+                # Zero-silence exact timing:
+                # - Prefetch 1 suggestion when <= 22s remain in current song
+                # - Send 10s BEFORE current song finishes (or IMMEDIATELY if silent / <= 10s left!)
+                self._auto_dj_send_at = None
+                time_to_send = max(0.0, song_rem - AUTO_DJ_LEAD_SECONDS)
+                should_prefetch = song_rem <= AUTO_DJ_PREFETCH_SECONDS
+                should_send = song_rem <= AUTO_DJ_LEAD_SECONDS
+                rem_m, rem_s = divmod(int(song_rem), 60)
+                status_prefix = (
+                    "🤖 Sin música sonando"
+                    if nb.current_song is None
+                    else f"🤖 Faltan {rem_m}:{rem_s:02d} de canción"
+                )
+
+            if should_send:
+                if self.queue:
                     self._dispatch_next_song()
                     self._auto_dj_send_at = None
                     self.next_send_at = time.time() + max(15, int(self.config_data.interval_seconds))
                 else:
-                    if self.queue[0].is_auto_dj:
-                        self._set_timer_display(
-                            f"🤖 Auto-DJ enviará en {remaining:02d}s (agrega una para reemplazar)",
-                            WARN_AMBER,
-                        )
-                    else:
-                        self._set_timer_display(
-                            f"⭐ Stream sin cola • Enviando tu canción en {remaining:02d}s",
-                            SUCCESS_GREEN,
-                        )
+                    if not self._busy_refill and (now - self._last_auto_dj_attempt >= 6.0):
+                        self._trigger_auto_dj_refill(send_after=True)
+                    self._set_timer_display(
+                        f"{status_prefix} • Enviando 1 canción ahora...",
+                        WARN_AMBER,
+                    )
+            elif should_prefetch:
+                wait_s = max(1, int(time_to_send))
+                if not self.queue:
+                    if not self._busy_refill and (now - self._last_auto_dj_attempt >= 6.0):
+                        self._trigger_auto_dj_refill(send_after=False)
+                    self._set_timer_display(
+                        f"{status_prefix} • Auto-DJ preparará 1 en {wait_s}s",
+                        WARN_AMBER,
+                    )
+                elif self.queue[0].is_auto_dj:
+                    self._set_timer_display(
+                        f"{status_prefix} • Auto-DJ enviará en {wait_s}s (tu canción la reemplaza)",
+                        WARN_AMBER,
+                    )
+                else:
+                    self._set_timer_display(
+                        f"⭐ {status_prefix} • Tu canción se enviará en {wait_s}s",
+                        SUCCESS_GREEN,
+                    )
+            else:
+                # Plenty of time left in the current song: let user & viewers request freely!
+                wait_m, wait_s = divmod(int(time_to_send), 60)
+                if self.queue and not self.queue[0].is_auto_dj:
+                    self._set_timer_display(
+                        f"⭐ {status_prefix} • Tu canción entrará en {wait_m}:{wait_s:02d}",
+                        SUCCESS_GREEN,
+                    )
+                else:
+                    self._set_timer_display(
+                        f"{status_prefix} • Auto-DJ en {wait_m}:{wait_s:02d} (tienes prioridad)",
+                        SUCCESS_GREEN,
+                    )
             return
 
         # Timer-only Auto-DJ fallback (when Nightbot sync is disabled)
@@ -2895,12 +2936,21 @@ class SongRequesterApp(ctk.CTk):
             now = time.time()
             auto_dj_watching = self.config_data.auto_dj and self._can_send()
 
-            # Adaptive Nightbot polling (stays active whenever auto_running OR Auto-DJ is guarding)
+            # Adaptive Nightbot polling (5s when stream queue is empty & ending soon, 12s active, 25s idle)
             if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
                 is_minimized = self.state() == "iconic"
                 active_watch = self.auto_running or auto_dj_watching
                 if active_watch or not is_minimized:
-                    poll_every = NIGHTBOT_POLL_ACTIVE if active_watch else NIGHTBOT_POLL_IDLE
+                    urgent = False
+                    if active_watch and self.stream_queue_state is not None and len(self.stream_queue_state.upcoming) == 0:
+                        cur = self.stream_queue_state.current_song
+                        rem = cur.remaining_seconds(now) if cur else 0.0
+                        urgent = rem is None or rem <= 35.0
+                    poll_every = (
+                        NIGHTBOT_POLL_FAST
+                        if urgent
+                        else (NIGHTBOT_POLL_ACTIVE if active_watch else NIGHTBOT_POLL_IDLE)
+                    )
                     if not self._nightbot_fetching and (now - self._last_nightbot_poll >= poll_every):
                         self._refresh_nightbot_async()
 

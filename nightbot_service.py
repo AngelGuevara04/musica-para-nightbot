@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import json
 import threading
 import time
@@ -18,7 +19,7 @@ NIGHTBOT_TOKEN_URL = "https://api.nightbot.tv/oauth2/token"
 NIGHTBOT_REDIRECT_PORT = 18765
 NIGHTBOT_REDIRECT_URI = f"http://localhost:{NIGHTBOT_REDIRECT_PORT}/callback"
 NIGHTBOT_SCOPE = "song_requests_queue"
-USER_AGENT = "MusicaParaNightbot/1.1.0"
+USER_AGENT = "MusicaParaNightbot/1.2.2"
 
 
 @dataclass
@@ -30,6 +31,7 @@ class NightbotTrack:
     requester: str
     provider: str
     url: str
+    started_at: float | None = None
 
     def formatted_duration(self) -> str:
         if not self.duration or self.duration <= 0:
@@ -40,6 +42,14 @@ class NightbotTrack:
         if hours:
             return f"{hours}:{minutes:02d}:{seconds:02d}"
         return f"{minutes}:{seconds:02d}"
+
+    def remaining_seconds(self, now: float | None = None) -> float | None:
+        """Estimate seconds left in this track using Nightbot's updatedAt + duration."""
+        if not self.duration or self.duration <= 0 or not self.started_at:
+            return None
+        ref = time.time() if now is None else now
+        elapsed = max(0.0, ref - self.started_at)
+        return max(0.0, float(self.duration) - elapsed)
 
     def to_song_item(self) -> SongItem:
         return SongItem(
@@ -76,6 +86,16 @@ class NightbotTokenBundle:
     expires_at: float
 
 
+def _parse_iso_timestamp(value: object) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
 def _parse_nightbot_entry(entry: dict | None) -> NightbotTrack | None:
     if not isinstance(entry, dict):
         return None
@@ -97,6 +117,8 @@ def _parse_nightbot_entry(entry: dict | None) -> NightbotTrack | None:
     if not url and provider == "youtube" and provider_id:
         url = f"https://youtu.be/{provider_id}"
 
+    started_at = _parse_iso_timestamp(entry.get("updatedAt") or entry.get("createdAt"))
+
     return NightbotTrack(
         video_id=provider_id,
         title=title,
@@ -105,6 +127,7 @@ def _parse_nightbot_entry(entry: dict | None) -> NightbotTrack | None:
         requester=requester,
         provider=provider,
         url=url,
+        started_at=started_at,
     )
 
 
