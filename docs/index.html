@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0E0E14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Música para Nightbot • Móvil</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #0E0E14;
+      --panel: #151520;
+      --item: #1C1C2B;
+      --border: #252538;
+      --purple: #9146FF;
+      --purple-hover: #772CE8;
+      --green: #22C55E;
+      --green-bg: #16A34A;
+      --amber: #F59E0B;
+      --red: #EF4444;
+      --red-bg: #DC2626;
+      --text: #F3F4F6;
+      --muted: #9898B0;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overscroll-behavior: none;
+    }
+    body { display: flex; flex-direction: column; }
+
+    /* Header */
+    header {
+      background: #14141F; border-bottom: 1px solid var(--border);
+      padding: 10px 12px; display: flex; align-items: center; gap: 8px;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand-icon {
+      width: 32px; height: 32px; border-radius: 9px; background: var(--purple);
+      display: grid; place-items: center; font-size: 16px; flex-shrink: 0;
+    }
+    .hdr-info { flex: 1; min-width: 0; }
+    .hdr-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .hdr-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pill {
+      font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+      background: var(--item); color: var(--muted); display: inline-flex; align-items: center; gap: 4px;
+    }
+    .pill.live { background: #3B1117; color: #FCA5A5; }
+    .pill.ok { background: #12281D; color: #86EFAC; }
+    .pill.purple { background: #261742; color: #D8B4FE; }
+    .pill.warn { background: #2A2112; color: #FCD34D; }
+
+    /* Main scroll area */
+    main { flex: 1; overflow-y: auto; padding: 10px 10px 80px; }
+    .view { display: none; flex-direction: column; gap: 10px; }
+    .view.active { display: flex; }
+
+    /* Cards */
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 11px;
+    }
+    .card.live-box { background: #121A26; border-color: #253852; }
+    .card.live-box.on { background: #231218; border-color: #7F1D1D; }
+    .card-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 8px; font-weight: 700; font-size: 13px;
+    }
+
+    /* Inputs & Buttons */
+    .row { display: flex; gap: 6px; align-items: center; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    input, select {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px;
+      padding: 10px 11px; font-size: 14px; outline: none;
+    }
+    input:focus { border-color: var(--purple); }
+    button {
+      border: none; border-radius: 9px; padding: 10px 12px; font-size: 13px;
+      font-weight: 700; color: #FFF; background: #2B2B3F; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      transition: opacity 0.15s, transform 0.08s;
+    }
+    button:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.45; }
+    .btn-purple { background: var(--purple); }
+    .btn-green { background: #1E6B47; }
+    .btn-amber { background: #8A4B08; }
+    .btn-red { background: #6E1E24; }
+    .btn-sm { padding: 7px 9px; font-size: 12px; border-radius: 7px; }
+    .btn-xs { padding: 5px 8px; font-size: 11px; border-radius: 6px; }
+
+    /* Glowing Mode Toggle Buttons */
+    .mode-btn { background: var(--item); color: var(--muted); border: 1px solid var(--border); font-size: 12px; padding: 9px 6px; }
+    .mode-btn.on { background: var(--green-bg); color: #FFF; border-color: #22C55E; box-shadow: 0 0 12px rgba(34,197,94,0.35); }
+    .mode-btn.shield-on { background: var(--red-bg); color: #FFF; border-color: #EF4444; box-shadow: 0 0 12px rgba(239,68,68,0.45); }
+
+    /* Song list items */
+    .song-item {
+      background: var(--item); border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px 10px; display: flex; align-items: center; gap: 8px; margin-top: 6px;
+    }
+    .song-item.now { background: #22183A; border-color: var(--purple); }
+    .song-item.stream { background: #172030; border-color: #24354F; }
+    .song-item.autodj { background: #2A2115; border-color: #855A18; }
+    .song-meta { flex: 1; min-width: 0; }
+    .song-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .song-sub { font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Chips */
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+    .chip {
+      background: var(--item); border: 1px solid var(--border); color: var(--text);
+      padding: 5px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    }
+
+    /* Slider */
+    input[type="range"] { padding: 0; height: 28px; accent-color: var(--green); background: transparent; border: none; }
+
+    /* Chat */
+    .chat-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+      height: 55vh; overflow-y: auto; padding: 10px; font-size: 13px; line-height: 1.45;
+    }
+    .chat-line { margin-bottom: 5px; word-break: break-word; }
+    .chat-user { font-weight: 700; color: #C084FC; }
+    .chat-ts { color: var(--muted); font-size: 11px; margin-right: 4px; }
+
+    /* Toast */
+    #toast {
+      position: fixed; left: 50%; bottom: 74px; transform: translateX(-50%);
+      background: #1F2937; color: #FFF; border: 1px solid #374151;
+      padding: 9px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      z-index: 50; display: none; max-width: 90vw; text-align: center;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+
+    /* Bottom Navigation */
+    nav {
+      position: fixed; bottom: 0; left: 0; right: 0; height: 62px;
+      background: #14141F; border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(4, 1fr); z-index: 30;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .nav-btn {
+      background: transparent; color: var(--muted); border-radius: 0;
+      flex-direction: column; gap: 2px; font-size: 11px; font-weight: 600; padding: 6px 4px;
+    }
+    .nav-btn .ico { font-size: 19px; line-height: 1; }
+    .nav-btn.active { color: #FFF; }
+    .nav-btn.active .ico { color: var(--purple); }
+
+    .muted { color: var(--muted); font-size: 12px; }
+    .install-bar {
+      background: linear-gradient(90deg, #4C1D95, #1E3A8A);
+      border-radius: 10px; padding: 10px 12px; display: none;
+      align-items: center; justify-content: space-between; gap: 8px;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="brand-icon">🎵</div>
+  <div class="hdr-info">
+    <div class="hdr-title">
+      <span id="hdrChannel">Nightbot Móvil</span>
+      <span id="hdrModePill" class="pill purple">📱 Independiente</span>
+      <span id="hdrLivePill" class="pill live" style="display:none;">🔴 0</span>
+      <span id="hdrVolPill" class="pill" style="display:none;">🔊 --%</span>
+    </div>
+    <div class="hdr-sub" id="hdrStatus">Iniciando...</div>
+  </div>
+  <button class="btn-xs" onclick="refreshAll(true)" title="Actualizar">🔄</button>
+</header>
+
+<main>
+  <!-- Install PWA prompt (Android Chrome) -->
+  <div id="installBar" class="install-bar">
+    <div>
+      <div style="font-weight:700;font-size:13px;">📲 Instalar app en tu celular</div>
+      <div style="font-size:11px;color:#DDD6FE;">Acceso directo en pantalla de inicio como app real</div>
+    </div>
+    <button class="btn-sm btn-green" id="installBtn">Instalar</button>
+  </div>
+
+  <!-- TAB 1: MÚSICA -->
+  <section id="view-music" class="view active">
+    <!-- Now Playing + Playback Mod Controls -->
+    <div class="card">
+      <div class="card-hdr">
+        <span>📻 Reproductor Nightbot</span>
+        <span id="nbStatusPill" class="pill">Consultando...</span>
+      </div>
+      <div id="nowPlayingBox" class="muted">Sin canción sonando en este momento.</div>
+      <div class="grid4" style="margin-top:8px;">
+        <button class="btn-sm btn-green" onclick="nbAction('play')">▶ Play</button>
+        <button class="btn-sm" onclick="nbAction('pause')">⏸ Pausa</button>
+        <button class="btn-sm btn-amber" onclick="nbAction('skip')">⏭ Saltar</button>
+        <button class="btn-sm btn-purple" onclick="nbAction('save')">💾 Guardar</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <span class="muted" style="white-space:nowrap;">🔊 <strong id="volLbl" style="color:#FFF;">50%</strong></span>
+        <input id="volSlider" type="range" min="0" max="100" step="5" value="50" oninput="document.getElementById('volLbl').textContent=this.value+'%'" />
+        <button class="btn-xs btn-purple" onclick="applyVolume()">Aplicar</button>
+        <button class="btn-xs" onclick="nbAction('query_volume')" title="Ver volumen actual">🔄</button>
+      </div>
+    </div>
+
+    <!-- Request / Search Songs -->
+    <div class="card">
+      <div class="card-hdr">
+        <span id="searchCardTitle">🔍 Pedir canción</span>
+        <button id="pcRecoBtn" class="btn-xs btn-green" style="display:none;" onclick="loadPcRecommendations()">🎯 Recomendadas</button>
+      </div>
+      <div class="row">
+        <input id="songQuery" placeholder="Nombre de canción o enlace de YouTube..." onkeydown="if(event.key==='Enter') handleSongSubmit()" />
+        <button id="songSubmitBtn" class="btn-purple" onclick="handleSongSubmit()">Enviar</button>
+      </div>
+      <div id="searchResults"></div>
+    </div>
+
+    <!-- PC Auto Controls (only visible in PC Wi-Fi mode) -->
+    <div id="pcAutoCard" class="card" style="display:none;">
+      <div class="card-hdr">
+        <span>🤖 Automatización en tu PC</span>
+      </div>
+      <div class="grid2">
+        <button id="pcAutoBtn" class="btn-sm btn-purple" onclick="pcToggle('auto')">▶ Automático</button>
+        <button id="pcRecoEveryBtn" class="btn-sm mode-btn" onclick="pcToggle('auto_reco')">● Cada 2: 0/2</button>
+      </div>
+    </div>
+
+    <!-- Stream Queue + PC Local Queue -->
+    <div class="card">
+      <div class="card-hdr">
+        <span id="queueHeader">📋 Cola del stream (0)</span>
+        <button id="pcSendNextBtn" class="btn-xs btn-purple" style="display:none;" onclick="pcSendNext()">⏭ Pedir sig.</button>
+      </div>
+      <div id="queueList" class="muted">La cola está vacía.</div>
+    </div>
+  </section>
+
+  <!-- TAB 2: MODERADOR -->
+  <section id="view-mod" class="view">
+    <!-- Live Stream Dashboard -->
+    <div id="liveDashCard" class="card live-box">
+      <div class="card-hdr">
+        <span id="dashLiveText">⚫ Consultando estado del stream...</span>
+        <span id="dashVolBadge" class="pill">🔊 --%</span>
+      </div>
+      <div id="dashTitle" style="font-size:12px;margin-bottom:3px;">📝 Título: —</div>
+      <div id="dashGame" class="muted">🎮 Juego: —</div>
+    </div>
+
+    <!-- User Moderation -->
+    <div class="card">
+      <div class="card-hdr"><span>👤 Moderar usuario</span></div>
+      <div id="recentChatters" class="chips"><span class="muted">Toca un usuario del chat aquí o escríbelo abajo.</span></div>
+      <div class="grid2" style="margin-bottom:6px;">
+        <input id="modTarget" placeholder="Usuario (ej: viewer123)" />
+        <input id="modReason" placeholder="Motivo (opcional)" />
+      </div>
+      <div class="grid3" style="margin-bottom:6px;">
+        <button class="btn-sm btn-purple" onclick="modUserAction('permit')">🔗 Permit</button>
+        <button class="btn-sm btn-amber" onclick="modUserAction('timeout', 60)">⏱ 1m</button>
+        <button class="btn-sm btn-amber" onclick="modUserAction('timeout', 300)">⏱ 5m</button>
+      </div>
+      <div class="grid3">
+        <button class="btn-sm btn-amber" onclick="modUserAction('timeout', 600)">⏱ 10m</button>
+        <button class="btn-sm btn-red" onclick="modUserAction('ban')">🔨 Ban</button>
+        <button class="btn-sm btn-green" onclick="modUserAction('unban')">✅ Unban</button>
+      </div>
+    </div>
+
+    <!-- Glowing Chat Modes -->
+    <div class="card">
+      <div class="card-hdr">
+        <span>💬 Modos del chat</span>
+        <span id="chatModesSummary" class="pill ok">● Chat normal</span>
+      </div>
+      <div class="grid3" style="margin-bottom:6px;">
+        <button id="mSlowOff" class="mode-btn" onclick="setSlowMode(false, 0)">Lento: OFF</button>
+        <button id="mSlow10" class="mode-btn" onclick="setSlowMode(true, 10)">Lento 10s</button>
+        <button id="mSlow30" class="mode-btn" onclick="setSlowMode(true, 30)">Lento 30s</button>
+      </div>
+      <div class="grid3" style="margin-bottom:6px;">
+        <button id="mFollowers" class="mode-btn" onclick="toggleMode('follower_mode')">Seguidores</button>
+        <button id="mSubs" class="mode-btn" onclick="toggleMode('subscriber_mode')">Solo Subs</button>
+        <button id="mEmotes" class="mode-btn" onclick="toggleMode('emote_mode')">Emotes</button>
+      </div>
+      <div class="grid2" style="margin-bottom:8px;">
+        <button class="btn-sm btn-red" onclick="clearChatAction()">🧹 Limpiar chat</button>
+        <button id="mShield" class="mode-btn" onclick="toggleShield()">🛡️ ESCUDO: OFF</button>
+      </div>
+      <div class="row">
+        <input id="announceInput" placeholder="📢 Mensaje de anuncio destacado..." />
+        <button class="btn-sm btn-purple" onclick="sendAnnouncement()">Anunciar</button>
+      </div>
+    </div>
+
+    <!-- Stream Title / Game -->
+    <div class="card">
+      <div class="card-hdr"><span>📺 Título y Juego (Nightbot)</span></div>
+      <div class="row" style="margin-bottom:6px;">
+        <input id="titleInput" placeholder="Nuevo título del stream..." />
+        <button class="btn-sm btn-purple" onclick="sendNbStreamCmd('!title', 'titleInput')">Título</button>
+      </div>
+      <div class="row">
+        <input id="gameInput" placeholder="Nuevo juego / categoría..." />
+        <button class="btn-sm btn-purple" onclick="sendNbStreamCmd('!game', 'gameInput')">Juego</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: CHAT EN VIVO -->
+  <section id="view-chat" class="view">
+    <div class="card">
+      <div class="card-hdr">
+        <span>💬 Chat en vivo</span>
+        <span id="chatConnPill" class="pill">Desconectado</span>
+      </div>
+      <div id="chatBox" class="chat-box"></div>
+      <div class="row" style="margin-top:8px;">
+        <input id="chatInput" placeholder="Escribe un mensaje o comando (!songs...)..." onkeydown="if(event.key==='Enter') sendFreeChat()" />
+        <button class="btn-purple" onclick="sendFreeChat()">Enviar</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: CONFIGURACIÓN / CONEXIÓN -->
+  <section id="view-config" class="view">
+    <div class="card">
+      <div class="card-hdr"><span>🔄 Modo de conexión</span></div>
+      <div id="modeExplainer" class="muted" style="margin-bottom:8px;"></div>
+      <div id="switchModeRow" class="row" style="flex-wrap:wrap;"></div>
+    </div>
+
+    <div id="standaloneConfigCard" class="card">
+      <div class="card-hdr"><span>🔑 Credenciales de Twitch (en este celular)</span></div>
+      <div class="muted" style="margin-bottom:8px;">
+        Escanea el <strong>QR de credenciales</strong> desde tu app de PC para llenar esto automáticamente en 1 segundo, o escríbelo abajo. Se guarda solo en tu celular.
+      </div>
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        <input id="cfgChannel" placeholder="Canal de Twitch (ej: prynz77mx)" />
+        <input id="cfgUser" placeholder="Tu usuario de Twitch" />
+        <input id="cfgToken" type="password" placeholder="Token OAuth de Twitch" />
+        <input id="cfgPrefix" placeholder="Comando de canciones (!songs request)" />
+        <input id="cfgPcUrl" placeholder="URL Wi-Fi de tu PC (opcional, se llena con el QR)" />
+        <div class="grid2" style="margin-top:4px;">
+          <button class="btn-purple" onclick="saveStandaloneConfig()">💾 Guardar y Conectar</button>
+          <button class="btn-red" onclick="clearStandaloneConfig()">🗑 Borrar datos</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr"><span>ℹ️ Info</span></div>
+      <div class="muted">
+        <strong>Música para Nightbot Móvil (v1.6.0)</strong><br />
+        • <strong>Modo Independiente:</strong> funciona en 4G/5G/Wi-Fi aunque tu PC esté apagada.<br />
+        • <strong>Modo Wi-Fi (PC):</strong> usa la búsqueda de YouTube, recomendaciones y cola de tu PC en tiempo real.
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<nav>
+  <button class="nav-btn active" data-tab="music" onclick="switchTab('music')"><span class="ico">🎵</span>Música</button>
+  <button class="nav-btn" data-tab="mod" onclick="switchTab('mod')"><span class="ico">🛡️</span>Mod</button>
+  <button class="nav-btn" data-tab="chat" onclick="switchTab('chat')"><span class="ico">💬</span>Chat</button>
+  <button class="nav-btn" data-tab="config" onclick="switchTab('config')"><span class="ico">⚙️</span>Config</button>
+</nav>
+
+<script>
+const STORAGE_KEY = "nb_mod_mobile_v1";
+const params = new URLSearchParams(window.location.search);
+const PC_PIN = params.get("pin") || "";
+const IS_PC_MODE = Boolean(PC_PIN) && window.location.protocol === "http:";
+const GITHUB_PWA_URL = "https://angelguevara04.github.io/musica-para-nightbot/";
+
+let state = {
+  cfg: { ch: "", u: "", t: "", p: "!songs request", pc: "" },
+  tokenInfo: null,
+  broadcasterId: "",
+  nbChannelId: "",
+  nbState: null,
+  nbVolume: null,
+  live: { is_live: false, viewer_count: 0, started_at: "", title: "", game_name: "" },
+  chatModes: { slow_mode: false, slow_mode_wait_time: 0, follower_mode: false, subscriber_mode: false, emote_mode: false, shield_mode: false },
+  pcState: null,
+  recentChatters: [],
+  chatLines: [],
+  ws: null,
+  wsConnected: false,
+  deferredInstall: null,
+};
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => { el.style.display = "none"; }, 2800);
+}
+
+function fmtDur(sec) {
+  if (!sec || sec <= 0) return "--:--";
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+  document.getElementById("view-" + name).classList.add("active");
+  document.querySelector(`.nav-btn[data-tab="${name}"]`).classList.add("active");
+}
+
+/* ---------- PWA Install Prompt ---------- */
+if ("serviceWorker" in navigator && window.location.protocol === "https:") {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  state.deferredInstall = e;
+  document.getElementById("installBar").style.display = "flex";
+});
+document.getElementById("installBtn").addEventListener("click", async () => {
+  if (!state.deferredInstall) return;
+  state.deferredInstall.prompt();
+  await state.deferredInstall.userChoice;
+  state.deferredInstall = null;
+  document.getElementById("installBar").style.display = "none";
+});
+
+/* ---------- QR #setup=... Auto-Import (Never leaves phone!) ---------- */
+function importSetupHashIfPresent() {
+  const hash = window.location.hash || "";
+  if (!hash.startsWith("#setup=")) return false;
+  try {
+    let b64 = hash.slice(7).replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const json = JSON.parse(new TextDecoder().decode(bytes));
+    const merged = {
+      ch: (json.ch || state.cfg.ch || "").trim().toLowerCase(),
+      u: (json.u || state.cfg.u || "").trim().toLowerCase(),
+      t: (json.t || state.cfg.t || "").replace(/^oauth:/i, "").trim(),
+      p: (json.p || state.cfg.p || "!songs request").trim(),
+      pc: (json.pc || state.cfg.pc || "").trim(),
+    };
+    state.cfg = merged;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    toast("✅ ¡Credenciales importadas del QR!");
+    return true;
+  } catch (err) {
+    toast("⚠️ No se pudo leer el QR: " + err.message);
+    return false;
+  }
+}
+
+function loadSavedConfig() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    state.cfg = {
+      ch: (raw.ch || "").trim().toLowerCase(),
+      u: (raw.u || "").trim().toLowerCase(),
+      t: (raw.t || "").replace(/^oauth:/i, "").trim(),
+      p: (raw.p || "!songs request").trim(),
+      pc: (raw.pc || "").trim(),
+    };
+  } catch {}
+}
+
+function fillConfigForm() {
+  document.getElementById("cfgChannel").value = state.cfg.ch;
+  document.getElementById("cfgUser").value = state.cfg.u;
+  document.getElementById("cfgToken").value = state.cfg.t;
+  document.getElementById("cfgPrefix").value = state.cfg.p;
+  document.getElementById("cfgPcUrl").value = state.cfg.pc;
+
+  const exp = document.getElementById("modeExplainer");
+  const row = document.getElementById("switchModeRow");
+  row.innerHTML = "";
+  if (IS_PC_MODE) {
+    exp.innerHTML = "Conectado por <strong>Wi-Fi directo a tu PC</strong>. Tienes búsqueda de YouTube, recomendaciones del stream, cola de tu PC, Nightbot y Moderador.";
+    const b = document.createElement("button");
+    b.className = "btn-sm btn-purple";
+    b.textContent = "📱 Abrir versión independiente (4G/sin PC)";
+    b.onclick = () => { window.location.href = GITHUB_PWA_URL; };
+    row.appendChild(b);
+    document.getElementById("standaloneConfigCard").style.display = "none";
+  } else {
+    exp.innerHTML = "Funcionando en <strong>modo independiente</strong> (directo con Twitch y Nightbot, sin necesitar tu PC encendida).";
+    if (state.cfg.pc) {
+      const b = document.createElement("button");
+      b.className = "btn-sm btn-green";
+      b.textContent = "🖥️ Cambiar a modo Wi-Fi (tu PC)";
+      b.onclick = () => { window.location.href = state.cfg.pc; };
+      row.appendChild(b);
+    }
+  }
+}
+
+function saveStandaloneConfig() {
+  state.cfg = {
+    ch: document.getElementById("cfgChannel").value.trim().replace(/^#/, "").toLowerCase(),
+    u: document.getElementById("cfgUser").value.trim().replace(/^@/, "").toLowerCase(),
+    t: document.getElementById("cfgToken").value.trim().replace(/^oauth:/i, ""),
+    p: document.getElementById("cfgPrefix").value.trim() || "!songs request",
+    pc: document.getElementById("cfgPcUrl").value.trim(),
+  };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.cfg));
+  state.tokenInfo = null;
+  state.broadcasterId = "";
+  state.nbChannelId = "";
+  fillConfigForm();
+  toast("💾 Guardado. Conectando...");
+  connectStandalone();
+}
+
+function clearStandaloneConfig() {
+  if (!confirm("¿Borrar tus credenciales guardadas en este celular?")) return;
+  localStorage.removeItem(STORAGE_KEY);
+  state.cfg = { ch: "", u: "", t: "", p: "!songs request", pc: "" };
+  if (state.ws) try { state.ws.close(); } catch {}
+  fillConfigForm();
+  toast("Credenciales borradas.");
+}
+
+/* ======================================================================
+   MODE A: PC WI-FI BRIDGE (/api/*)
+   ====================================================================== */
+async function pcApi(method, path, body) {
+  const opts = { method, headers: { "X-Pin": PC_PIN } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+async function pollPcState() {
+  try {
+    const data = await pcApi("GET", "/api/state");
+    state.pcState = data;
+    state.live = data.live_status || state.live;
+    state.chatModes = data.chat_modes || state.chatModes;
+    state.nbVolume = data.nb_volume;
+    state.nbState = data.nightbot;
+    state.recentChatters = data.recent_chatters || [];
+    state.chatLines = data.recent_chat || [];
+
+    document.getElementById("hdrChannel").textContent = data.channel ? `#${data.channel}` : "PC Conectada";
+    document.getElementById("hdrStatus").textContent = data.connected ? "● Conectado a tu PC por Wi-Fi" : "PC abierta (Twitch desconectado)";
+    document.getElementById("chatConnPill").textContent = data.connected ? "● Conectado (PC)" : "Desconectado";
+    document.getElementById("chatConnPill").className = "pill " + (data.connected ? "ok" : "warn");
+
+    // PC Auto buttons
+    document.getElementById("pcAutoCard").style.display = "block";
+    document.getElementById("pcRecoBtn").style.display = "inline-flex";
+    document.getElementById("pcSendNextBtn").style.display = "inline-flex";
+    document.getElementById("searchCardTitle").textContent = "🔍 Buscar en YouTube (PC)";
+    document.getElementById("songSubmitBtn").textContent = "Buscar";
+
+    const ab = document.getElementById("pcAutoBtn");
+    ab.textContent = data.auto_running ? "⏸ Pausar automático" : "▶ Iniciar automático";
+    ab.className = "btn-sm " + (data.auto_running ? "btn-amber" : "btn-purple");
+
+    const eb = document.getElementById("pcRecoEveryBtn");
+    const n = data.auto_reco_n || 2;
+    eb.textContent = data.auto_reco_enabled
+      ? `● Cada ${n}: ${data.songs_since_reco || 0}/${n}`
+      : `○ Cada ${n}: OFF`;
+    eb.className = "btn-sm mode-btn" + (data.auto_reco_enabled ? " on" : "");
+
+    renderAll();
+  } catch (err) {
+    document.getElementById("hdrStatus").textContent = "⚠️ Sin conexión con PC: " + err.message;
+  }
+}
+
+async function pcSearchSongs(q) {
+  const box = document.getElementById("searchResults");
+  box.innerHTML = `<div class="muted" style="margin-top:8px;">Buscando "${esc(q)}" en YouTube...</div>`;
+  try {
+    const data = await pcApi("GET", "/api/search?q=" + encodeURIComponent(q));
+    renderSearchResults(data.songs || []);
+  } catch (err) {
+    box.innerHTML = `<div class="muted" style="color:var(--red);margin-top:8px;">Error: ${esc(err.message)}</div>`;
+  }
+}
+
+async function loadPcRecommendations() {
+  const box = document.getElementById("searchResults");
+  box.innerHTML = `<div class="muted" style="margin-top:8px;">🎯 Buscando recomendaciones según el stream...</div>`;
+  try {
+    const data = await pcApi("GET", "/api/recommend");
+    renderSearchResults(data.songs || []);
+  } catch (err) {
+    box.innerHTML = `<div class="muted" style="color:var(--red);margin-top:8px;">Error: ${esc(err.message)}</div>`;
+  }
+}
+
+function renderSearchResults(songs) {
+  const box = document.getElementById("searchResults");
+  if (!songs.length) {
+    box.innerHTML = `<div class="muted" style="margin-top:8px;">No se encontraron canciones.</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  songs.forEach((s) => {
+    const div = document.createElement("div");
+    div.className = "song-item";
+    div.innerHTML = `
+      <div class="song-meta">
+        <div class="song-title">${esc(s.title)}</div>
+        <div class="song-sub">${fmtDur(s.duration)} • ${esc(s.channel || "YouTube")}</div>
+      </div>
+      <button class="btn-xs btn-purple">+ Cola</button>
+      <button class="btn-xs btn-green">Pedir ya</button>
+    `;
+    const btns = div.querySelectorAll("button");
+    btns[0].onclick = async () => {
+      try {
+        await pcApi("POST", "/api/queue/add", { song: s, send_now: false });
+        toast("✅ Agregada a tu cola de PC");
+        pollPcState();
+      } catch (e) { toast("⚠️ " + e.message); }
+    };
+    btns[1].onclick = async () => {
+      try {
+        await pcApi("POST", "/api/queue/add", { song: s, send_now: true });
+        toast("🎵 Enviada al stream");
+        pollPcState();
+      } catch (e) { toast("⚠️ " + e.message); }
+    };
+    box.appendChild(div);
+  });
+}
+
+async function pcToggle(kind) {
+  try {
+    await pcApi("POST", `/api/toggle/${kind}`, {});
+    setTimeout(pollPcState, 300);
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function pcSendNext() {
+  try {
+    await pcApi("POST", "/api/queue/send_next", {});
+    toast("⏭ Enviando siguiente...");
+    setTimeout(pollPcState, 500);
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+/* ======================================================================
+   MODE B: STANDALONE ANDROID PWA (Twitch WS + Helix + Nightbot Public)
+   ====================================================================== */
+async function helixFetch(path, method = "GET", paramsObj = null, bodyObj = null) {
+  if (!state.cfg.t) throw new Error("Falta tu token de Twitch (escanea el QR en ⚙️ Config).");
+  if (!state.tokenInfo) {
+    const vRes = await fetch("https://id.twitch.tv/oauth2/validate", {
+      headers: { Authorization: "OAuth " + state.cfg.t },
+    });
+    if (!vRes.ok) throw new Error("Token de Twitch inválido o expirado.");
+    state.tokenInfo = await vRes.json();
+  }
+  let url = "https://api.twitch.tv/helix" + path;
+  if (paramsObj) url += "?" + new URLSearchParams(paramsObj).toString();
+  const headers = {
+    Authorization: "Bearer " + state.cfg.t,
+    "Client-Id": state.tokenInfo.client_id,
+  };
+  let body;
+  if (bodyObj !== undefined && bodyObj !== null) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(bodyObj);
+  }
+  const res = await fetch(url, { method, headers, body });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) throw new Error(data.message || `Twitch (${res.status})`);
+  return data;
+}
+
+async function resolveBroadcasterId() {
+  if (state.broadcasterId) return state.broadcasterId;
+  const d = await helixFetch("/users", "GET", { login: state.cfg.ch });
+  if (!d.data || !d.data.length) throw new Error("Canal no encontrado: " + state.cfg.ch);
+  state.broadcasterId = d.data[0].id;
+  return state.broadcasterId;
+}
+
+async function resolveUserId(login) {
+  const clean = login.trim().replace(/^@/, "").toLowerCase();
+  const d = await helixFetch("/users", "GET", { login: clean });
+  if (!d.data || !d.data.length) throw new Error("Usuario no encontrado: " + clean);
+  return d.data[0].id;
+}
+
+function connectTwitchWS() {
+  if (state.ws) try { state.ws.close(); } catch {}
+  if (!state.cfg.ch || !state.cfg.u || !state.cfg.t) {
+    document.getElementById("hdrStatus").textContent = "Escanea el QR de credenciales desde tu PC";
+    return;
+  }
+  const ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+  state.ws = ws;
+  ws.onopen = () => {
+    ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+    ws.send("PASS oauth:" + state.cfg.t);
+    ws.send("NICK " + state.cfg.u);
+    ws.send("JOIN #" + state.cfg.ch);
+    state.wsConnected = true;
+    document.getElementById("hdrStatus").textContent = `● Conectado a #${state.cfg.ch}`;
+    document.getElementById("chatConnPill").textContent = "● En línea";
+    document.getElementById("chatConnPill").className = "pill ok";
+  };
+  ws.onmessage = (ev) => {
+    const lines = String(ev.data || "").split("\r\n");
+    for (const line of lines) {
+      if (!line) continue;
+      if (line.startsWith("PING")) { ws.send("PONG :tmi.twitch.tv"); continue; }
+      const m = line.match(/:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.*)$/);
+      if (m) {
+        const sender = m[1];
+        const msg = m[2];
+        const now = new Date();
+        const ts = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+        state.chatLines.push({ ts, sender, text: msg });
+        if (state.chatLines.length > 60) state.chatLines.shift();
+
+        const low = sender.toLowerCase();
+        if (low === "nightbot") {
+          const vm = msg.match(/(?:current\s+volume\s+is|volume\s+(?:has\s+been\s+set\s+to|is\s+now|set\s+to|is|:)|volumen\s+(?:actual\s+es|cambiado\s+a|es|:))\s*(\d{1,3})/i);
+          if (vm) {
+            state.nbVolume = Math.max(0, Math.min(100, parseInt(vm[1], 10)));
+            renderVolume();
+          }
+        }
+        if (!["nightbot","streamelements","moobot","fossabot","wizebot","streamlabs", state.cfg.u].includes(low)) {
+          state.recentChatters = [low, ...state.recentChatters.filter((x) => x !== low)].slice(0, 6);
+          renderRecentChatters();
+        }
+        renderChat();
+      }
+    }
+  };
+  ws.onclose = () => {
+    state.wsConnected = false;
+    document.getElementById("chatConnPill").textContent = "Reconectando...";
+    document.getElementById("chatConnPill").className = "pill warn";
+    if (!IS_PC_MODE && state.cfg.t && state.cfg.ch) {
+      setTimeout(connectTwitchWS, 5000);
+    }
+  };
+}
+
+function sendTwitchChat(msg) {
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    throw new Error("Chat no conectado aún.");
+  }
+  state.ws.send(`PRIVMSG #${state.cfg.ch} :${msg}`);
+  const now = new Date();
+  const ts = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+  state.chatLines.push({ ts, sender: state.cfg.u || "yo", text: msg });
+  renderChat();
+}
+
+async function pollNightbotPublic() {
+  if (!state.cfg.ch) return;
+  try {
+    if (!state.nbChannelId) {
+      const r = await fetch(`https://api.nightbot.tv/1/channels/t/${encodeURIComponent(state.cfg.ch)}`);
+      const d = await r.json();
+      state.nbChannelId = d.channel && d.channel._id ? d.channel._id : "";
+    }
+    if (!state.nbChannelId) return;
+    const qr = await fetch("https://api.nightbot.tv/1/song_requests/queue", {
+      headers: { "Nightbot-Channel": state.nbChannelId },
+    });
+    const qd = await qr.json();
+    const mapEntry = (e) => e && e.track ? ({
+      video_id: e.track.providerId || "",
+      title: e.track.title || "Sin título",
+      artist: e.track.artist || "",
+      duration: e.track.duration || null,
+      requester: (e.user && (e.user.displayName || e.user.name)) || "AutoDJ",
+      item_id: e._id || "",
+    }) : null;
+    state.nbState = {
+      requests_enabled: qd._requestsEnabled !== false,
+      current_song: mapEntry(qd._currentSong),
+      upcoming: (qd.queue || []).map(mapEntry).filter(Boolean),
+    };
+    renderQueue();
+  } catch {}
+}
+
+async function pollTwitchLiveAndModes() {
+  if (!state.cfg.t || !state.cfg.ch) return;
+  try {
+    const bid = await resolveBroadcasterId();
+    const [chRes, stRes, setRes] = await Promise.all([
+      helixFetch("/channels", "GET", { broadcaster_id: bid }).catch(() => ({})),
+      helixFetch("/streams", "GET", { user_id: bid }).catch(() => ({})),
+      helixFetch("/chat/settings", "GET", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id }).catch(() => ({})),
+    ]);
+    const ch = (chRes.data || [])[0] || {};
+    const st = (stRes.data || [])[0] || null;
+    state.live = {
+      is_live: Boolean(st && st.type === "live"),
+      viewer_count: st ? (st.viewer_count || 0) : 0,
+      started_at: st ? (st.started_at || "") : "",
+      title: (st && st.title) || ch.title || "",
+      game_name: (st && st.game_name) || ch.game_name || "",
+    };
+    const cs = (setRes.data || [])[0];
+    if (cs) {
+      state.chatModes.slow_mode = Boolean(cs.slow_mode);
+      state.chatModes.slow_mode_wait_time = Number(cs.slow_mode_wait_time || 0);
+      state.chatModes.follower_mode = Boolean(cs.follower_mode);
+      state.chatModes.subscriber_mode = Boolean(cs.subscriber_mode);
+      state.chatModes.emote_mode = Boolean(cs.emote_mode);
+    }
+    try {
+      const shRes = await helixFetch("/moderation/shield_mode", "GET", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id });
+      const sh = (shRes.data || [])[0];
+      if (sh) state.chatModes.shield_mode = Boolean(sh.is_active);
+    } catch {}
+    renderLive();
+    renderChatModes();
+  } catch {}
+}
+
+async function connectStandalone() {
+  document.getElementById("hdrChannel").textContent = state.cfg.ch ? `#${state.cfg.ch}` : "Nightbot Móvil";
+  if (!state.cfg.ch) {
+    switchTab("config");
+    return;
+  }
+  connectTwitchWS();
+  await Promise.all([pollNightbotPublic(), pollTwitchLiveAndModes()]);
+}
+
+/* ======================================================================
+   UNIFIED USER ACTIONS (Work in BOTH PC Wi-Fi & Standalone modes!)
+   ====================================================================== */
+async function handleSongSubmit() {
+  const inp = document.getElementById("songQuery");
+  const q = inp.value.trim();
+  if (!q) return;
+  if (IS_PC_MODE) {
+    await pcSearchSongs(q);
+    return;
+  }
+  try {
+    sendTwitchChat(`${state.cfg.p || "!songs request"} ${q}`);
+    inp.value = "";
+    toast("🎵 Canción pedida en Nightbot");
+    setTimeout(pollNightbotPublic, 2500);
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function nbAction(action, arg = "", itemId = "") {
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/nightbot/action", { action, arg, item_id: itemId });
+      toast("✅ Nightbot: " + action);
+      setTimeout(pollPcState, 800);
+      return;
+    }
+    if (action === "query_volume") {
+      sendTwitchChat("!songs volume");
+      toast("🔊 Consultando volumen...");
+      return;
+    }
+    const map = { play: "!songs play", pause: "!songs pause", skip: "!songs skip", save: "!songs save" };
+    if (map[action]) sendTwitchChat(map[action]);
+    else if (action === "volume") { sendTwitchChat(`!songs volume ${arg}`); state.nbVolume = Number(arg); renderVolume(); }
+    else if (action === "promote") sendTwitchChat(`!songs promote ${arg}`);
+    else if (action === "delete") sendTwitchChat(`!songs delete ${arg}`);
+    toast("✅ Enviado a Nightbot");
+    setTimeout(pollNightbotPublic, 1800);
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+function applyVolume() {
+  const v = document.getElementById("volSlider").value;
+  nbAction("volume", v);
+}
+
+async function modUserAction(action, duration = 0) {
+  const target = document.getElementById("modTarget").value.trim().replace(/^@/, "");
+  const reason = document.getElementById("modReason").value.trim();
+  if (!target) { toast("Escribe o toca un usuario primero"); return; }
+  if (action === "ban" && !confirm(`¿Seguro que quieres BANEAR a @${target}?`)) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action, target, duration, reason });
+      toast(`🛡️ ${action} aplicado a @${target}`);
+      return;
+    }
+    if (action === "permit") {
+      sendTwitchChat(`!permit ${target}`);
+      toast(`🔗 Permit dado a @${target}`);
+      return;
+    }
+    const bid = await resolveBroadcasterId();
+    const uid = await resolveUserId(target);
+    if (action === "unban") {
+      await helixFetch("/moderation/bans", "DELETE", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id, user_id: uid });
+      toast(`✅ @${target} desbaneado`);
+    } else {
+      const payload = { user_id: uid };
+      if (action === "timeout" && duration > 0) payload.duration = duration;
+      if (reason) payload.reason = reason;
+      await helixFetch("/moderation/bans", "POST", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id }, { data: payload });
+      toast(action === "ban" ? `🔨 @${target} baneado` : `⏱ Timeout ${duration / 60}m a @${target}`);
+    }
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function setSlowMode(enabled, waitSec) {
+  await patchChatSetting(enabled ? { slow_mode: true, slow_mode_wait_time: waitSec } : { slow_mode: false });
+}
+
+async function toggleMode(key) {
+  const nextVal = !state.chatModes[key];
+  const payload = key === "follower_mode"
+    ? (nextVal ? { follower_mode: true, follower_mode_duration: 10 } : { follower_mode: false })
+    : { [key]: nextVal };
+  await patchChatSetting(payload);
+}
+
+async function patchChatSetting(settings) {
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "chat_mode", settings });
+      Object.assign(state.chatModes, settings);
+      renderChatModes();
+      setTimeout(pollPcState, 600);
+      toast("💬 Modo de chat actualizado");
+      return;
+    }
+    const bid = await resolveBroadcasterId();
+    const res = await helixFetch("/chat/settings", "PATCH", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id }, settings);
+    const cs = (res.data || [])[0] || settings;
+    state.chatModes.slow_mode = Boolean(cs.slow_mode);
+    state.chatModes.slow_mode_wait_time = Number(cs.slow_mode_wait_time || 0);
+    state.chatModes.follower_mode = Boolean(cs.follower_mode);
+    state.chatModes.subscriber_mode = Boolean(cs.subscriber_mode);
+    state.chatModes.emote_mode = Boolean(cs.emote_mode);
+    renderChatModes();
+    toast("💬 Modo de chat actualizado");
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function toggleShield() {
+  const next = !state.chatModes.shield_mode;
+  if (next && !confirm("¿Activar MODO ESCUDO (protección anti-raid)?")) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "shield", is_active: next });
+      state.chatModes.shield_mode = next;
+      renderChatModes();
+      toast(next ? "🛡️ Escudo ACTIVADO" : "🛡️ Escudo desactivado");
+      return;
+    }
+    const bid = await resolveBroadcasterId();
+    await helixFetch("/moderation/shield_mode", "PUT", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id }, { is_active: next });
+    state.chatModes.shield_mode = next;
+    renderChatModes();
+    toast(next ? "🛡️ Escudo ACTIVADO" : "🛡️ Escudo desactivado");
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function clearChatAction() {
+  if (!confirm("¿Limpiar todos los mensajes del chat?")) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "clear_chat" });
+    } else {
+      const bid = await resolveBroadcasterId();
+      await helixFetch("/moderation/chat", "DELETE", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id });
+    }
+    toast("🧹 Chat limpiado");
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function sendAnnouncement() {
+  const inp = document.getElementById("announceInput");
+  const msg = inp.value.trim();
+  if (!msg) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "announce", message: msg });
+    } else {
+      const bid = await resolveBroadcasterId();
+      await helixFetch("/chat/announcements", "POST", { broadcaster_id: bid, moderator_id: state.tokenInfo.user_id }, { message: msg, color: "purple" });
+    }
+    inp.value = "";
+    toast("📢 Anuncio enviado");
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function sendNbStreamCmd(cmd, inputId) {
+  const inp = document.getElementById(inputId);
+  const val = inp.value.trim();
+  if (!val) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "chat_cmd", text: `${cmd} ${val}` });
+    } else {
+      sendTwitchChat(`${cmd} ${val}`);
+    }
+    inp.value = "";
+    toast(`✅ Enviado: ${cmd}`);
+    setTimeout(() => refreshAll(false), 2500);
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+async function sendFreeChat() {
+  const inp = document.getElementById("chatInput");
+  const msg = inp.value.trim();
+  if (!msg) return;
+  try {
+    if (IS_PC_MODE) {
+      await pcApi("POST", "/api/mod/action", { action: "chat_cmd", text: msg });
+      setTimeout(pollPcState, 400);
+    } else {
+      sendTwitchChat(msg);
+    }
+    inp.value = "";
+  } catch (e) { toast("⚠️ " + e.message); }
+}
+
+/* ======================================================================
+   RENDERERS
+   ====================================================================== */
+function renderVolume() {
+  const v = state.nbVolume;
+  const hp = document.getElementById("hdrVolPill");
+  const db = document.getElementById("dashVolBadge");
+  if (v !== null && v !== undefined) {
+    hp.style.display = "inline-flex";
+    hp.className = "pill ok";
+    hp.textContent = `🔊 ${v}%`;
+    db.className = "pill ok";
+    db.textContent = `🔊 Vol: ${v}%`;
+    document.getElementById("volSlider").value = v;
+    document.getElementById("volLbl").textContent = `${v}%`;
+  }
+}
+
+function renderLive() {
+  const d = state.live || {};
+  const card = document.getElementById("liveDashCard");
+  const hp = document.getElementById("hdrLivePill");
+  if (d.is_live) {
+    let up = "";
+    if (d.started_at) {
+      const secs = Math.max(0, Math.floor((Date.now() - Date.parse(d.started_at)) / 1000));
+      const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60);
+      up = h ? ` • ${h}h ${String(m).padStart(2, "0")}m` : ` • ${m}m`;
+    }
+    card.classList.add("on");
+    document.getElementById("dashLiveText").textContent = `🔴 EN VIVO • 👁️ ${d.viewer_count || 0}${up}`;
+    hp.style.display = "inline-flex";
+    hp.textContent = `🔴 ${d.viewer_count || 0}`;
+  } else {
+    card.classList.remove("on");
+    document.getElementById("dashLiveText").textContent = "⚫ Stream offline";
+    hp.style.display = "none";
+  }
+  document.getElementById("dashTitle").textContent = "📝 Título: " + (d.title || "—");
+  document.getElementById("dashGame").textContent = "🎮 Juego: " + (d.game_name || "—");
+}
+
+function renderChatModes() {
+  const m = state.chatModes;
+  const slow = Boolean(m.slow_mode);
+  const wait = Number(m.slow_mode_wait_time || 0);
+  const setBtn = (id, text, on, shield = false) => {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.className = "mode-btn" + (on ? (shield ? " shield-on" : " on") : "");
+  };
+  setBtn("mSlowOff", slow ? "○ Lento OFF" : "● Lento: OFF", !slow);
+  setBtn("mSlow10", slow && wait > 0 && wait <= 15 ? `● Lento ${wait}s` : "○ Lento 10s", slow && wait > 0 && wait <= 15);
+  setBtn("mSlow30", slow && wait > 15 ? `● Lento ${wait}s` : "○ Lento 30s", slow && wait > 15);
+  setBtn("mFollowers", m.follower_mode ? "● Seguidores: ON" : "○ Seguidores", Boolean(m.follower_mode));
+  setBtn("mSubs", m.subscriber_mode ? "● Subs: ON" : "○ Solo Subs", Boolean(m.subscriber_mode));
+  setBtn("mEmotes", m.emote_mode ? "● Emotes: ON" : "○ Emotes", Boolean(m.emote_mode));
+  setBtn("mShield", m.shield_mode ? "● ESCUDO: ON" : "○ ESCUDO: OFF", Boolean(m.shield_mode), true);
+
+  const active = [];
+  if (slow) active.push(`Lento ${wait || 10}s`);
+  if (m.follower_mode) active.push("Seguidores");
+  if (m.subscriber_mode) active.push("Subs");
+  if (m.emote_mode) active.push("Emotes");
+  if (m.shield_mode) active.push("ESCUDO");
+  const sum = document.getElementById("chatModesSummary");
+  if (active.length) {
+    sum.textContent = "● " + active.join(" • ");
+    sum.className = "pill " + (m.shield_mode ? "live" : "ok");
+  } else {
+    sum.textContent = "● Chat normal";
+    sum.className = "pill";
+  }
+}
+
+function renderQueue() {
+  const nb = state.nbState;
+  const pill = document.getElementById("nbStatusPill");
+  const nowBox = document.getElementById("nowPlayingBox");
+  const list = document.getElementById("queueList");
+  const pcQueue = (state.pcState && state.pcState.queue) || [];
+
+  if (nb) {
+    pill.textContent = nb.requests_enabled ? "● Pedidos ON" : "● Pedidos OFF";
+    pill.className = "pill " + (nb.requests_enabled ? "ok" : "warn");
+    if (nb.current_song) {
+      nowBox.innerHTML = `
+        <div class="song-item now" style="margin-top:0;">
+          <div class="song-meta">
+            <div class="song-title">▶ ${esc(nb.current_song.title)}</div>
+            <div class="song-sub">${fmtDur(nb.current_song.duration)} • Pedida por ${esc(nb.current_song.requester)}</div>
+          </div>
+        </div>`;
+    } else {
+      nowBox.innerHTML = `<div class="muted">Sin canción sonando en Nightbot.</div>`;
+    }
+  }
+
+  const upcoming = (nb && nb.upcoming) || [];
+  document.getElementById("queueHeader").textContent = IS_PC_MODE
+    ? `📋 Cola (Stream: ${upcoming.length} • PC: ${pcQueue.length})`
+    : `📋 Cola del stream (${upcoming.length})`;
+
+  list.innerHTML = "";
+  if (!upcoming.length && !pcQueue.length) {
+    list.innerHTML = `<div class="muted">No hay canciones en espera.</div>`;
+    return;
+  }
+
+  upcoming.forEach((tr, idx) => {
+    const pos = idx + 1;
+    const div = document.createElement("div");
+    div.className = "song-item stream";
+    div.innerHTML = `
+      <div class="song-meta">
+        <div class="song-title">#${pos} ${esc(tr.title)}</div>
+        <div class="song-sub">Stream • ${fmtDur(tr.duration)} • ${esc(tr.requester)}</div>
+      </div>
+      ${pos > 1 ? `<button class="btn-xs btn-purple" title="Subir a #1">⬆</button>` : ""}
+      <button class="btn-xs btn-red" title="Quitar">🗑</button>
+    `;
+    const btns = div.querySelectorAll("button");
+    if (pos > 1) {
+      btns[0].onclick = () => nbAction("promote", String(pos), tr.item_id || "");
+      btns[1].onclick = () => nbAction("delete", String(pos), tr.item_id || "");
+    } else {
+      btns[0].onclick = () => nbAction("delete", String(pos), tr.item_id || "");
+    }
+    list.appendChild(div);
+  });
+
+  pcQueue.forEach((s, idx) => {
+    const div = document.createElement("div");
+    div.className = "song-item" + (s.is_auto_dj ? " autodj" : "");
+    div.innerHTML = `
+      <div class="song-meta">
+        <div class="song-title">${s.is_auto_dj ? "🤖 " : ""}${esc(s.title)}</div>
+        <div class="song-sub">${s.is_auto_dj ? "Auto-DJ PC" : "Tu cola en PC"} • ${fmtDur(s.duration)}</div>
+      </div>
+      <button class="btn-xs btn-red">✕</button>
+    `;
+    div.querySelector("button").onclick = async () => {
+      try {
+        await pcApi("POST", "/api/queue/remove", { index: idx });
+        pollPcState();
+      } catch (e) { toast("⚠️ " + e.message); }
+    };
+    list.appendChild(div);
+  });
+}
+
+function renderRecentChatters() {
+  const box = document.getElementById("recentChatters");
+  if (!state.recentChatters.length) return;
+  box.innerHTML = "";
+  state.recentChatters.forEach((u) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = "@" + u;
+    b.onclick = () => { document.getElementById("modTarget").value = u; };
+    box.appendChild(b);
+  });
+}
+
+function renderChat() {
+  const box = document.getElementById("chatBox");
+  box.innerHTML = state.chatLines.map((l) =>
+    `<div class="chat-line"><span class="chat-ts">[${esc(l.ts)}]</span><span class="chat-user">${esc(l.sender)}:</span> ${esc(l.text)}</div>`
+  ).join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderAll() {
+  renderLive();
+  renderVolume();
+  renderChatModes();
+  renderQueue();
+  renderRecentChatters();
+  renderChat();
+}
+
+async function refreshAll(showToast = false) {
+  if (IS_PC_MODE) {
+    await pollPcState();
+  } else {
+    await Promise.all([pollNightbotPublic(), pollTwitchLiveAndModes()]);
+  }
+  if (showToast) toast("🔄 Actualizado");
+}
+
+/* ---------- Boot ---------- */
+loadSavedConfig();
+importSetupHashIfPresent();
+fillConfigForm();
+
+if (IS_PC_MODE) {
+  const mp = document.getElementById("hdrModePill");
+  mp.textContent = "🖥️ PC Wi-Fi";
+  mp.className = "pill ok";
+  pollPcState();
+  setInterval(pollPcState, 4000);
+} else {
+  connectStandalone();
+  setInterval(pollNightbotPublic, 12000);
+  setInterval(pollTwitchLiveAndModes, 30000);
+}
+</script>
+</body>
+</html>

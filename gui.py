@@ -8,7 +8,7 @@ import time
 import webbrowser
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import Canvas, filedialog, messagebox
 
 import customtkinter as ctk
 
@@ -21,6 +21,12 @@ from config import (
     save_config,
     save_queue_backup,
     save_stream_history,
+)
+from mobile_server import (
+    MOBILE_PWA_URL,
+    MobileBridgeServer,
+    build_credentials_qr_url,
+    render_qr_to_canvas,
 )
 from nightbot_service import (
     NIGHTBOT_REDIRECT_URI,
@@ -167,6 +173,10 @@ class SongRequesterApp(ctk.CTk):
         self._live_status_data: dict[str, object] = {}
         self._last_live_status_poll: float = 0.0
         self._live_status_fetching: bool = False
+        self._recent_chat_lines: deque[dict[str, str]] = deque(maxlen=40)
+        self._creds_qr_visible: bool = False
+        self._creds_qr_hide_job: str | None = None
+        self.mobile_bridge = MobileBridgeServer(api_handler=self._handle_mobile_api)
 
         self._build_ui()
         self._load_config_into_form()
@@ -357,11 +367,13 @@ class SongRequesterApp(ctk.CTk):
         self.tab_search = self.tabs.add("🔍 Buscar canción")
         self.tab_reco = self.tabs.add("✨ Recomendaciones")
         self.tab_mod = self.tabs.add("🛡️ Moderador")
+        self.tab_mobile = self.tabs.add("📱 Móvil")
         self.tab_config = self.tabs.add("⚙️ Configuración")
 
         self._build_search_tab()
         self._build_reco_tab()
         self._build_mod_tab()
+        self._build_mobile_tab()
         self._build_config_tab()
         self._build_preview_bar(left_panel)
 
@@ -1206,6 +1218,207 @@ class SongRequesterApp(ctk.CTk):
             hover_color=TWITCH_PURPLE_HOVER,
             command=self._mod_send_free_chat,
         ).grid(row=0, column=1)
+
+    def _build_mobile_tab(self) -> None:
+        scroll = ctk.CTkScrollableFrame(self.tab_mobile, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=6, pady=6)
+        scroll.grid_columnconfigure(0, weight=1)
+
+        # ---- Card 1: Public QR to Open / Install Android PWA ----
+        app_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        app_card.grid(row=0, column=0, padx=6, pady=(2, 8), sticky="ew")
+        app_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            app_card,
+            text="📲 1. Instalar App Móvil en tu Android (sin Play Store)",
+            font=self.f_bold_12,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
+
+        qr1_wrap = ctk.CTkFrame(app_card, fg_color="#FFFFFF", corner_radius=8)
+        qr1_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
+        self.qr_app_canvas = Canvas(qr1_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
+        self.qr_app_canvas.pack(padx=4, pady=4)
+        render_qr_to_canvas(self.qr_app_canvas, MOBILE_PWA_URL, size=164)
+
+        ctk.CTkLabel(
+            app_card,
+            text=(
+                "Escanea este QR con la cámara de tu celular (es seguro mostrarlo).\n\n"
+                "• En Chrome toca 'Instalar' o menú ⋮ → 'Agregar a pantalla de inicio'.\n"
+                "• Funciona incluso si tu PC está apagada (4G/5G o Wi-Fi): chat, moderador, modos de chat, volumen y Nightbot."
+            ),
+            font=self.f_reg_11,
+            text_color=TEXT_PRIMARY,
+            justify="left",
+            anchor="w",
+            wraplength=310,
+        ).grid(row=1, column=1, padx=(0, 12), pady=(4, 6), sticky="nw")
+
+        app_btns = ctk.CTkFrame(app_card, fg_color="transparent")
+        app_btns.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
+        ctk.CTkButton(
+            app_btns,
+            text="📋 Copiar enlace",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._copy_text_with_toast(MOBILE_PWA_URL, "Enlace móvil copiado"),
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            app_btns,
+            text="🌐 Abrir",
+            height=28,
+            width=76,
+            corner_radius=7,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: webbrowser.open(MOBILE_PWA_URL),
+        ).pack(side="left")
+
+        # ---- Card 2: Private QR to Transfer Twitch Credentials / Tokens ----
+        cred_card = ctk.CTkFrame(
+            scroll,
+            fg_color="#1D1418",
+            border_width=1,
+            border_color="#5C2230",
+            corner_radius=10,
+        )
+        cred_card.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        cred_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            cred_card,
+            text="🔑 2. Pasar tus credenciales y tokens al celular (QR PRIVADO)",
+            font=self.f_bold_12,
+            text_color="#FCA5A5",
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
+
+        self.qr_creds_wrap = ctk.CTkFrame(cred_card, fg_color="#12121A", corner_radius=8, width=172, height=172)
+        self.qr_creds_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
+        self.qr_creds_wrap.grid_propagate(False)
+        self.qr_creds_hidden_lbl = ctk.CTkLabel(
+            self.qr_creds_wrap,
+            text="🔒 Oculto por\nseguridad\n\n(No mostrar\nen stream)",
+            font=self.f_bold_11,
+            text_color=TEXT_MUTED,
+            justify="center",
+        )
+        self.qr_creds_hidden_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        self.qr_creds_canvas = Canvas(self.qr_creds_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
+
+        ctk.CTkLabel(
+            cred_card,
+            text=(
+                "⚠️ Contiene tu token OAuth de Twitch, usuario y canal. Nunca lo muestres en directo.\n\n"
+                "Al escanearlo, tu celular importa todo en 1 segundo sin escribir nada (los datos no pasan por ningún servidor; se quedan solo en tu teléfono).\n"
+                "Se oculta automáticamente a los 60s."
+            ),
+            font=self.f_reg_11,
+            text_color=TEXT_PRIMARY,
+            justify="left",
+            anchor="w",
+            wraplength=310,
+        ).grid(row=1, column=1, padx=(0, 12), pady=(4, 6), sticky="nw")
+
+        self.toggle_creds_qr_btn = ctk.CTkButton(
+            cred_card,
+            text="👁️ Mostrar QR de credenciales",
+            height=30,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#991B1B",
+            hover_color="#B91C1C",
+            command=self._toggle_creds_qr,
+        )
+        self.toggle_creds_qr_btn.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
+
+        # ---- Card 3: Local Wi-Fi Remote Control (PC YouTube Search + Queue + Auto-DJ) ----
+        wifi_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        wifi_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
+        wifi_card.grid_columnconfigure(1, weight=1)
+
+        wifi_hdr = ctk.CTkFrame(wifi_card, fg_color="transparent")
+        wifi_hdr.grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
+        wifi_hdr.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            wifi_hdr,
+            text="🖥️ 3. Control Remoto Wi-Fi en esta PC (YouTube + Cola + Auto-DJ)",
+            font=self.f_bold_12,
+            text_color=SUCCESS_GREEN,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.wifi_toggle_btn = ctk.CTkButton(
+            wifi_hdr,
+            text="○ Servidor Wi-Fi: OFF",
+            width=155,
+            height=26,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=ITEM_BG,
+            hover_color=BTN_SECONDARY_HOVER,
+            text_color=TEXT_MUTED,
+            command=self._toggle_mobile_wifi_server,
+        )
+        self.wifi_toggle_btn.grid(row=0, column=1, sticky="e")
+
+        self.qr_wifi_wrap = ctk.CTkFrame(wifi_card, fg_color="#12121A", corner_radius=8, width=172, height=172)
+        self.qr_wifi_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
+        self.qr_wifi_wrap.grid_propagate(False)
+        self.qr_wifi_placeholder = ctk.CTkLabel(
+            self.qr_wifi_wrap,
+            text="📶 Enciende el\nServidor Wi-Fi\npara generar\nel QR local",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            justify="center",
+        )
+        self.qr_wifi_placeholder.place(relx=0.5, rely=0.5, anchor="center")
+        self.qr_wifi_canvas = Canvas(self.qr_wifi_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
+
+        self.wifi_info_lbl = ctk.CTkLabel(
+            wifi_card,
+            text=(
+                "Enciende el servidor Wi-Fi cuando estés en casa con tu PC prendida.\n\n"
+                "• Conecta tu Android al mismo Wi-Fi y escanea este QR.\n"
+                "• Tendrás búsqueda de YouTube, recomendaciones del stream, tu cola local y Auto-DJ directo desde el celular.\n"
+                "• Si Windows pide permiso de red privada, dale 'Permitir'."
+            ),
+            font=self.f_reg_11,
+            text_color=TEXT_PRIMARY,
+            justify="left",
+            anchor="w",
+            wraplength=310,
+        )
+        self.wifi_info_lbl.grid(row=1, column=1, padx=(0, 12), pady=(4, 6), sticky="nw")
+
+        self.wifi_url_lbl = ctk.CTkLabel(
+            wifi_card,
+            text="Servidor apagado",
+            font=self.f_tiny,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.wifi_url_lbl.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
 
     def _build_config_tab(self) -> None:
         scroll = ctk.CTkScrollableFrame(self.tab_config, fg_color="transparent")
@@ -2827,6 +3040,8 @@ class SongRequesterApp(ctk.CTk):
 
     def _on_tab_changed(self) -> None:
         current_tab = self.tabs.get()
+        if current_tab != "📱 Móvil" and self._creds_qr_visible:
+            self._hide_creds_qr()
         if current_tab == "✨ Recomendaciones":
             self._update_reco_vibe_banner()
             seeds = self._get_stream_seed_songs(max_seeds=3)
@@ -3906,6 +4121,7 @@ class SongRequesterApp(ctk.CTk):
     # ------------------------------------------------------------------
     def _on_live_chat_message(self, sender: str, text: str) -> None:
         ts = datetime.datetime.now().strftime("%H:%M")
+        self._recent_chat_lines.append({"ts": ts, "sender": sender, "text": text})
         self.live_chat_box.configure(state="normal")
         self.live_chat_box.insert("end", f"[{ts}] {sender}: {text}\n")
         self._chat_line_count += 1
@@ -5217,9 +5433,295 @@ class SongRequesterApp(ctk.CTk):
 
     def _on_close(self) -> None:
         self._save_queue()
+        self.mobile_bridge.stop()
         self.preview.shutdown()
         self.irc.disconnect()
         self.destroy()
+
+    # ------------------------------------------------------------------
+    # Mobile PWA QR & Local Wi-Fi Bridge
+    # ------------------------------------------------------------------
+    def _copy_text_with_toast(self, text: str, label: str) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.log(f"📋 {label}: {text}")
+
+    def _toggle_creds_qr(self) -> None:
+        if self._creds_qr_visible:
+            self._hide_creds_qr()
+            return
+
+        if not self.config_data.normalized_channel() or not self.config_data.oauth_token.strip():
+            messagebox.showinfo(
+                "Faltan credenciales",
+                "Primero guarda tu canal, usuario y token OAuth de Twitch en ⚙️ Configuración.",
+            )
+            return
+
+        pc_url = self.mobile_bridge.local_url() if self.mobile_bridge.is_running else ""
+        qr_url = build_credentials_qr_url(
+            channel=self.config_data.channel,
+            username=self.config_data.username,
+            oauth_token=self.config_data.oauth_token,
+            command_prefix=self.config_data.command_prefix,
+            pc_url=pc_url,
+        )
+        self.qr_creds_hidden_lbl.place_forget()
+        self.qr_creds_wrap.configure(fg_color="#FFFFFF")
+        self.qr_creds_canvas.pack(padx=4, pady=4)
+        render_qr_to_canvas(self.qr_creds_canvas, qr_url, size=164)
+        self._creds_qr_visible = True
+        self.toggle_creds_qr_btn.configure(
+            text="🙈 Ocultar QR ahora",
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+        )
+        if self._creds_qr_hide_job is not None:
+            try:
+                self.after_cancel(self._creds_qr_hide_job)
+            except Exception:
+                pass
+        self._creds_qr_hide_job = self.after(60000, self._hide_creds_qr)
+
+    def _hide_creds_qr(self) -> None:
+        self._creds_qr_visible = False
+        if self._creds_qr_hide_job is not None:
+            try:
+                self.after_cancel(self._creds_qr_hide_job)
+            except Exception:
+                pass
+            self._creds_qr_hide_job = None
+        self.qr_creds_canvas.delete("all")
+        self.qr_creds_canvas.pack_forget()
+        self.qr_creds_wrap.configure(fg_color="#12121A")
+        self.qr_creds_hidden_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        self.toggle_creds_qr_btn.configure(
+            text="👁️ Mostrar QR de credenciales",
+            fg_color="#991B1B",
+            hover_color="#B91C1C",
+        )
+
+    def _toggle_mobile_wifi_server(self) -> None:
+        if self.mobile_bridge.is_running:
+            self.mobile_bridge.stop()
+            self.qr_wifi_canvas.delete("all")
+            self.qr_wifi_canvas.pack_forget()
+            self.qr_wifi_wrap.configure(fg_color="#12121A")
+            self.qr_wifi_placeholder.place(relx=0.5, rely=0.5, anchor="center")
+            self.wifi_toggle_btn.configure(
+                text="○ Servidor Wi-Fi: OFF",
+                fg_color=ITEM_BG,
+                hover_color=BTN_SECONDARY_HOVER,
+                text_color=TEXT_MUTED,
+            )
+            self.wifi_url_lbl.configure(text="Servidor apagado", text_color=TEXT_MUTED)
+            self.log("📱 Servidor Wi-Fi móvil detenido.")
+            return
+
+        try:
+            url = self.mobile_bridge.start()
+        except Exception as exc:
+            messagebox.showerror("Error servidor Wi-Fi", f"No se pudo iniciar el servidor local:\n{exc}")
+            return
+
+        self.qr_wifi_placeholder.place_forget()
+        self.qr_wifi_wrap.configure(fg_color="#FFFFFF")
+        self.qr_wifi_canvas.pack(padx=4, pady=4)
+        render_qr_to_canvas(self.qr_wifi_canvas, url, size=164)
+        self.wifi_toggle_btn.configure(
+            text="● Servidor Wi-Fi: ON",
+            fg_color="#16A34A",
+            hover_color="#15803D",
+            text_color="#FFFFFF",
+        )
+        self.wifi_url_lbl.configure(text=f"● Activo: {url}", text_color="#86EFAC")
+        self.log(f"📱 Control remoto Wi-Fi activo en: {url}")
+
+    def _handle_mobile_api(self, method: str, path: str, data: dict) -> tuple[int, dict]:
+        """Thread-safe API backing the local Wi-Fi Android remote control."""
+        if method == "GET" and path == "/api/state":
+            nb = self.stream_queue_state
+            nb_dict = None
+            if nb is not None:
+                nb_dict = {
+                    "requests_enabled": nb.requests_enabled,
+                    "current_song": (
+                        {
+                            "video_id": nb.current_song.video_id,
+                            "title": nb.current_song.title,
+                            "artist": nb.current_song.artist,
+                            "duration": nb.current_song.duration,
+                            "requester": nb.current_song.requester,
+                            "item_id": nb.current_song.item_id,
+                        }
+                        if nb.current_song
+                        else None
+                    ),
+                    "upcoming": [
+                        {
+                            "video_id": t.video_id,
+                            "title": t.title,
+                            "artist": t.artist,
+                            "duration": t.duration,
+                            "requester": t.requester,
+                            "item_id": t.item_id,
+                        }
+                        for t in list(nb.upcoming)
+                    ],
+                }
+            return 200, {
+                "channel": self.config_data.normalized_channel(),
+                "connected": self._can_send(),
+                "is_mod": self._is_mod_enabled(),
+                "live_status": dict(self._live_status_data),
+                "nb_volume": self._nb_volume,
+                "nightbot": nb_dict,
+                "queue": [s.to_dict() for s in list(self.queue)],
+                "auto_running": self.auto_running,
+                "auto_dj": bool(self.config_data.auto_dj),
+                "auto_reco_enabled": bool(self.config_data.auto_recommend_enabled),
+                "songs_since_reco": int(self._songs_since_last_reco),
+                "auto_reco_n": int(self.config_data.auto_recommend_every_n),
+                "chat_modes": dict(self._chat_mode_state),
+                "recent_chatters": list(self._recent_chatters)[:6],
+                "recent_chat": list(self._recent_chat_lines)[-35:],
+            }
+
+        if method == "GET" and path == "/api/search":
+            q = str(data.get("q") or "").strip()
+            if not q:
+                return 200, {"songs": []}
+            songs = self.yt.search_or_load(
+                q,
+                limit=8,
+                max_duration_seconds=self._max_duration_seconds(),
+                avoid_live_versions=self.config_data.avoid_live_versions,
+            )
+            return 200, {"songs": [s.to_dict() for s in songs]}
+
+        if method == "GET" and path == "/api/recommend":
+            seeds = self._get_stream_seed_songs(max_seeds=4)
+            excludes = self._all_known_ids()
+            if seeds:
+                songs = self.yt.recommend_from_history(
+                    seeds,
+                    limit=8,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    exclude_ids=excludes,
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                    max_seeds=3,
+                )
+            else:
+                songs = self.yt.recommend_by_mood(
+                    "Sorpréndeme",
+                    limit=8,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    exclude_ids=excludes,
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                )
+            return 200, {"songs": [s.to_dict() for s in songs]}
+
+        if method == "POST" and path == "/api/queue/add":
+            raw_song = data.get("song") or {}
+            song = SongItem.from_dict(raw_song)
+            if not song.url:
+                return 400, {"error": "Canción inválida."}
+            send_now = bool(data.get("send_now"))
+            if send_now:
+                self.after(0, lambda s=song: self._send_song_direct(s, source_label="📱 Pedido desde celular"))
+            else:
+                self.after(0, lambda s=song: self._add_to_queue(s))
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/queue/remove":
+            idx = int(data.get("index", -1))
+            self.after(0, lambda i=idx: self._remove_from_queue(i))
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/queue/send_next":
+            self.after(0, self._send_next_now)
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/toggle/auto":
+            self.after(0, self._toggle_auto)
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/toggle/auto_reco":
+            self.after(0, self._toggle_auto_recommend)
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/nightbot/action":
+            action = str(data.get("action") or "").strip()
+            arg = str(data.get("arg") or "").strip()
+            item_id = str(data.get("item_id") or "").strip()
+            if action == "query_volume":
+                self.after(0, self._query_nightbot_volume)
+            elif action == "volume" and arg.isdigit():
+                vol = max(0, min(100, int(arg)))
+                self.after(0, lambda v=vol: (
+                    self._send_mod_command("volume", arg=str(v), label=f"📱 Volumen {v}%"),
+                    self._set_nightbot_volume_ui(v),
+                ))
+            elif action in ("play", "pause", "skip", "save", "promote", "delete"):
+                self.after(0, lambda a=action, ar=arg, iid=item_id: self._send_mod_command(a, arg=ar, item_id=iid, label=f"📱 {a}"))
+            else:
+                return 400, {"error": f"Acción desconocida: {action}"}
+            return 200, {"ok": True}
+
+        if method == "POST" and path == "/api/mod/action":
+            action = str(data.get("action") or "").strip()
+            token = self.config_data.oauth_token.strip()
+            channel = self.config_data.normalized_channel()
+            if action == "chat_cmd":
+                txt = str(data.get("text") or "").strip()
+                if txt:
+                    self.after(0, lambda t=txt: self._send_raw_chat_cmd(t, ""))
+                return 200, {"ok": True}
+            if action == "permit":
+                target = str(data.get("target") or "").strip().lstrip("@")
+                if not target:
+                    return 400, {"error": "Falta usuario."}
+                self.after(0, lambda t=target: self._send_raw_chat_cmd("!permit", t))
+                return 200, {"ok": True}
+            if not token or not channel:
+                return 400, {"error": "Falta canal o token de Twitch en la PC."}
+            if action in ("timeout", "ban"):
+                target = str(data.get("target") or "").strip().lstrip("@")
+                dur = int(data.get("duration") or 0) if action == "timeout" else None
+                reason = str(data.get("reason") or "")
+                self.helix.timeout_or_ban(token, channel, target, dur, reason)
+                self.after(0, self.log, f"📱🛡️ [{action}] @{target}")
+                return 200, {"ok": True}
+            if action == "unban":
+                target = str(data.get("target") or "").strip().lstrip("@")
+                self.helix.unban(token, channel, target)
+                self.after(0, self.log, f"📱🛡️ Desbaneado @{target}")
+                return 200, {"ok": True}
+            if action == "clear_chat":
+                self.helix.clear_chat(token, channel)
+                self.after(0, self.log, "📱🛡️ Chat limpiado desde celular")
+                return 200, {"ok": True}
+            if action == "chat_mode":
+                settings = data.get("settings") or {}
+                res = self.helix.update_chat_settings(token, channel, settings)
+                applied = (res.get("data") or [{}])[0] or settings
+                self.after(0, lambda a=applied: self._apply_chat_mode_state(a, None, announce=False))
+                return 200, {"ok": True}
+            if action == "shield":
+                is_active = bool(data.get("is_active"))
+                self.helix.set_shield_mode(token, channel, is_active)
+                self.after(0, lambda act=is_active: self._apply_chat_mode_state(None, act, announce=False))
+                return 200, {"ok": True}
+            if action == "announce":
+                msg = str(data.get("message") or "").strip()
+                if not msg:
+                    return 400, {"error": "Mensaje vacío."}
+                self.helix.send_announcement(token, channel, msg, color="purple")
+                self.after(0, self.log, f"📱📢 Anuncio: {msg}")
+                return 200, {"ok": True}
+            return 400, {"error": f"Acción de mod desconocida: {action}"}
+
+        return 404, {"error": "Ruta no encontrada"}
 
     # ------------------------------------------------------------------
     # Auto-Update (GitHub Releases)
