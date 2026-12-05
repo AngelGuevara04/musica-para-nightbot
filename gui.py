@@ -12,7 +12,15 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from audio_preview import AudioPreviewPlayer
-from config import AppConfig, load_config, load_queue_backup, save_config, save_queue_backup
+from config import (
+    AppConfig,
+    load_config,
+    load_queue_backup,
+    load_stream_history,
+    save_config,
+    save_queue_backup,
+    save_stream_history,
+)
 from nightbot_service import (
     NIGHTBOT_REDIRECT_URI,
     NightbotAPIError,
@@ -118,6 +126,14 @@ class SongRequesterApp(ctk.CTk):
         self.queue: list[SongItem] = [
             SongItem.from_dict(item) for item in load_queue_backup() if item.get("url")
         ]
+        self.stream_song_history: list[SongItem] = [
+            SongItem.from_dict(item) for item in load_stream_history() if item.get("video_id")
+        ]
+        self._fallback_song_history: list[SongItem] = []
+        self._auto_dj_sent_ids: set[str] = set()
+        self._reco_mode: str = "stream"
+        self._last_reco_seed_sig: tuple[str, ...] = ()
+        self._reco_fetching: bool = False
         self._history_deque: deque[str] = deque(maxlen=MAX_HISTORY_IDS)
         self.history_ids: set[str] = set()
         self.last_sent_song: SongItem | None = None
@@ -147,6 +163,7 @@ class SongRequesterApp(ctk.CTk):
         self._load_config_into_form()
         self._update_channel_pill()
         self._sync_mod_ui()
+        self._update_reco_vibe_banner()
         self._refresh_queue_ui(force=True)
         self._sync_header_status()
 
@@ -311,6 +328,7 @@ class SongRequesterApp(ctk.CTk):
             segmented_button_unselected_hover_color=ITEM_BG,
             segmented_button_selected_color=TWITCH_PURPLE,
             segmented_button_selected_hover_color=TWITCH_PURPLE_HOVER,
+            command=self._on_tab_changed,
         )
         self.tabs.grid(row=0, column=0, sticky="nsew")
 
@@ -400,14 +418,64 @@ class SongRequesterApp(ctk.CTk):
         self.tab_reco.grid_columnconfigure(0, weight=1)
         self.tab_reco.grid_rowconfigure(3, weight=1)
 
+        # Row 0: Live Stream-Based Recommendations Banner + Primary Controls
+        self.reco_vibe_card = ctk.CTkFrame(
+            self.tab_reco,
+            fg_color="#12261C",
+            border_width=1,
+            border_color="#1E6B47",
+            corner_radius=10,
+        )
+        self.reco_vibe_card.grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        self.reco_vibe_card.grid_columnconfigure(0, weight=1)
+
+        self.reco_vibe_lbl = ctk.CTkLabel(
+            self.reco_vibe_card,
+            text="🎯 Basadas en lo que mandan en el stream (esperando canciones...)",
+            font=self.f_bold_11,
+            text_color="#86EFAC",
+            anchor="w",
+            justify="left",
+            wraplength=460,
+        )
+        self.reco_vibe_lbl.grid(row=0, column=0, columnspan=2, padx=10, pady=(7, 4), sticky="ew")
+
+        self.similar_seed_btn = ctk.CTkButton(
+            self.reco_vibe_card,
+            text="🎯 Recomendar según el stream",
+            fg_color="#16A34A",
+            hover_color="#15803D",
+            text_color="#FFFFFF",
+            font=self.f_bold_12,
+            height=31,
+            corner_radius=8,
+            command=lambda: self._recommend_from_stream_history(force=True),
+        )
+        self.similar_seed_btn.grid(row=1, column=0, padx=(10, 6), pady=(0, 8), sticky="ew")
+
+        self.add_all_reco_btn = ctk.CTkButton(
+            self.reco_vibe_card,
+            text="+ Agregar todas",
+            width=136,
+            height=31,
+            corner_radius=8,
+            font=self.f_bold_12,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            state="disabled",
+            command=self._add_all_recommendations,
+        )
+        self.add_all_reco_btn.grid(row=1, column=1, padx=(0, 10), pady=(0, 8))
+
+        # Row 1: Optional custom prompt
         prompt_row = ctk.CTkFrame(self.tab_reco, fg_color="transparent")
-        prompt_row.grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        prompt_row.grid(row=1, column=0, padx=10, pady=(0, 6), sticky="ew")
         prompt_row.grid_columnconfigure(0, weight=1)
 
         self.reco_entry = ctk.CTkEntry(
             prompt_row,
-            placeholder_text="¿Qué ambiente o artista buscas? Ej: parecido a Daft Punk, rock 2000s...",
-            height=38,
+            placeholder_text="¿O buscas otro estilo/artista? Ej: parecido a Daft Punk, rock 2000s...",
+            height=34,
             corner_radius=9,
             fg_color=APP_BG,
             border_color=CARD_BORDER,
@@ -418,9 +486,9 @@ class SongRequesterApp(ctk.CTk):
 
         self.reco_btn = ctk.CTkButton(
             prompt_row,
-            text="Recomendar",
+            text="Buscar estilo",
             width=112,
-            height=38,
+            height=34,
             corner_radius=9,
             font=self.f_bold_12,
             fg_color=TWITCH_PURPLE,
@@ -429,6 +497,7 @@ class SongRequesterApp(ctk.CTk):
         )
         self.reco_btn.grid(row=0, column=1)
 
+        # Row 2: Optional manual mood presets
         chips_frame = ctk.CTkFrame(
             self.tab_reco,
             fg_color=APP_BG,
@@ -436,7 +505,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        chips_frame.grid(row=1, column=0, padx=10, pady=(0, 6), sticky="ew")
+        chips_frame.grid(row=2, column=0, padx=10, pady=(0, 6), sticky="ew")
 
         preset_names = list(MOOD_PRESETS.keys())
         cols = 5
@@ -448,49 +517,20 @@ class SongRequesterApp(ctk.CTk):
             ctk.CTkButton(
                 chips_frame,
                 text=mood,
-                height=28,
+                height=26,
                 corner_radius=7,
                 font=self.f_reg_11,
                 fg_color=ITEM_BG,
                 hover_color=TWITCH_PURPLE,
                 command=lambda m=mood: self._fetch_mood_recommendations(m),
-            ).grid(row=r, column=c, padx=4, pady=4, sticky="ew")
+            ).grid(row=r, column=c, padx=4, pady=3, sticky="ew")
 
-        action_row = ctk.CTkFrame(self.tab_reco, fg_color="transparent")
-        action_row.grid(row=2, column=0, padx=10, pady=(2, 6), sticky="ew")
-        action_row.grid_columnconfigure(0, weight=1)
-
-        self.similar_seed_btn = ctk.CTkButton(
-            action_row,
-            text="✨ Similares a lo que suena / última canción",
-            fg_color=BTN_SECONDARY,
-            hover_color=TWITCH_PURPLE,
-            font=self.f_bold_12,
-            height=33,
-            corner_radius=8,
-            command=self._recommend_from_current_seed,
-        )
-        self.similar_seed_btn.grid(row=0, column=0, padx=(0, 8), sticky="ew")
-
-        self.add_all_reco_btn = ctk.CTkButton(
-            action_row,
-            text="+ Agregar todas",
-            width=136,
-            height=33,
-            corner_radius=8,
-            font=self.f_bold_12,
-            fg_color="#1E6B47",
-            hover_color="#228B5A",
-            state="disabled",
-            command=self._add_all_recommendations,
-        )
-        self.add_all_reco_btn.grid(row=0, column=1)
-
+        # Row 3: Recommended songs list
         self.reco_results_frame = ctk.CTkScrollableFrame(
             self.tab_reco,
             fg_color=APP_BG,
             corner_radius=10,
-            label_text="Canciones recomendadas (versión de estudio)",
+            label_text="Canciones recomendadas según lo que mandan (estudio)",
             label_fg_color=PANEL_BG,
             label_font=self.f_bold_12,
         )
@@ -499,7 +539,7 @@ class SongRequesterApp(ctk.CTk):
 
         self._show_placeholder(
             self.reco_results_frame,
-            "Elige un estilo arriba, escribe un artista/ambiente o pulsa '✨ Similares' en cualquier canción.",
+            "Las recomendaciones se ajustan automáticamente a las canciones que van mandando en el stream.",
         )
 
     def _build_mod_tab(self) -> None:
@@ -2646,14 +2686,153 @@ class SongRequesterApp(ctk.CTk):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _on_tab_changed(self) -> None:
+        if self.tabs.get() == "✨ Recomendaciones":
+            self._update_reco_vibe_banner()
+            seeds = self._get_stream_seed_songs(max_seeds=3)
+            sig = tuple(s.video_id for s in seeds)
+            if (
+                self._reco_mode == "stream"
+                and seeds
+                and (not self.current_recommendations or sig != self._last_reco_seed_sig)
+                and not self._reco_fetching
+            ):
+                self._recommend_from_stream_history(silent_if_empty=True)
+
+    def _remember_stream_song(self, song: SongItem | None, is_human: bool = True) -> bool:
+        """Record a song seen/sent in the stream so recommendations follow the stream's vibe."""
+        if song is None or not song.video_id or len(song.video_id) != 11:
+            return False
+
+        target = self.stream_song_history if is_human else self._fallback_song_history
+        if target and target[0].video_id == song.video_id:
+            return False
+
+        # Move existing entry to the front or insert newest at front
+        existing_idx = next((i for i, s in enumerate(target) if s.video_id == song.video_id), None)
+        clean_song = SongItem(
+            video_id=song.video_id,
+            title=song.title,
+            channel=song.channel,
+            duration=song.duration,
+            url=song.url or f"https://youtu.be/{song.video_id}",
+            is_auto_dj=not is_human,
+        )
+        if existing_idx is not None:
+            target.pop(existing_idx)
+        target.insert(0, clean_song)
+        del target[20:]
+
+        if is_human:
+            save_stream_history([s.to_dict() for s in self.stream_song_history])
+            self._update_reco_vibe_banner()
+        return True
+
+    def _get_stream_seed_songs(self, max_seeds: int = 5) -> list[SongItem]:
+        """Collect the most recent real songs sent/playing in the stream (human requests first)."""
+        seeds: list[SongItem] = []
+        seen: set[str] = set()
+
+        def _push(item: SongItem | None) -> None:
+            if (
+                item is not None
+                and item.video_id
+                and len(item.video_id) == 11
+                and item.video_id not in seen
+            ):
+                seen.add(item.video_id)
+                seeds.append(item)
+
+        # 1. Human songs currently playing or queued in Nightbot (newest requests first)
+        nb = self.stream_queue_state
+        if nb is not None:
+            cur = nb.current_song
+            if (
+                cur is not None
+                and cur.provider == "youtube"
+                and cur.video_id not in self._auto_dj_sent_ids
+                and cur.requester.strip().lower() != "autodj"
+            ):
+                _push(cur.to_song_item())
+            for tr in reversed(nb.upcoming):
+                if (
+                    tr.provider == "youtube"
+                    and tr.video_id not in self._auto_dj_sent_ids
+                    and tr.requester.strip().lower() != "autodj"
+                ):
+                    _push(tr.to_song_item())
+
+        # 2. Rolling stream history of songs sent/played
+        for s in self.stream_song_history:
+            _push(s)
+
+        # 3. User's own queued songs (non-Auto-DJ)
+        for s in self.queue:
+            if not s.is_auto_dj:
+                _push(s)
+
+        # 4. Fallback to Auto-DJ/current track ONLY if zero human songs exist yet
+        if not seeds:
+            if nb is not None and nb.current_song is not None and nb.current_song.provider == "youtube":
+                _push(nb.current_song.to_song_item())
+            if self.last_sent_song is not None:
+                _push(self.last_sent_song)
+            for s in self._fallback_song_history:
+                _push(s)
+
+        return seeds[:max_seeds]
+
+    def _update_reco_vibe_banner(self) -> None:
+        if not hasattr(self, "reco_vibe_lbl"):
+            return
+        seeds = self._get_stream_seed_songs(max_seeds=5)
+        is_stream_mode = self._reco_mode == "stream"
+
+        if seeds:
+            top_names = [
+                (s.title if len(s.title) <= 28 else s.title[:25] + "...")
+                for s in seeds[:3]
+            ]
+            extra = f" (+{len(seeds) - 3})" if len(seeds) > 3 else ""
+            prefix = "● EN VIVO • Basadas en: " if is_stream_mode else "○ Stream (" + str(len(seeds)) + "): "
+            self.reco_vibe_lbl.configure(
+                text=f"{prefix}{' • '.join(top_names)}{extra}",
+                text_color="#86EFAC" if is_stream_mode else TEXT_MUTED,
+            )
+            self.similar_seed_btn.configure(
+                text=f"🎯 Recomendar según el stream ({len(seeds)})"
+                if not is_stream_mode
+                else f"🔄 Actualizar según el stream ({len(seeds)})",
+                fg_color="#16A34A" if is_stream_mode else TWITCH_PURPLE,
+                hover_color="#15803D" if is_stream_mode else TWITCH_PURPLE_HOVER,
+            )
+            self.reco_vibe_card.configure(
+                fg_color="#12261C" if is_stream_mode else APP_BG,
+                border_color="#1E6B47" if is_stream_mode else CARD_BORDER,
+            )
+        else:
+            self.reco_vibe_lbl.configure(
+                text="🎯 En cuanto manden canciones al stream, aquí te recomendaré similares automáticamente.",
+                text_color=TEXT_MUTED,
+            )
+            self.similar_seed_btn.configure(
+                text="🎯 Recomendar según el stream",
+                fg_color=BTN_SECONDARY,
+                hover_color=TWITCH_PURPLE,
+            )
+            self.reco_vibe_card.configure(fg_color=APP_BG, border_color=CARD_BORDER)
+
     def _on_recommend_prompt(self) -> None:
         prompt = self.reco_entry.get().strip()
         if not prompt:
-            self._recommend_from_current_seed()
+            self._recommend_from_stream_history(force=True)
             return
         self._fetch_mood_recommendations(prompt)
 
     def _fetch_mood_recommendations(self, mood_or_prompt: str) -> None:
+        self._reco_mode = "mood"
+        self._update_reco_vibe_banner()
+        self._reco_fetching = True
         self.reco_btn.configure(state="disabled", text="Buscando...")
         self.add_all_reco_btn.configure(state="disabled")
         self._show_placeholder(self.reco_results_frame, f"Buscando recomendaciones para '{mood_or_prompt}'...")
@@ -2669,36 +2848,85 @@ class SongRequesterApp(ctk.CTk):
                     exclude_ids=excludes,
                     avoid_live_versions=self.config_data.avoid_live_versions,
                 )
-                self.after(0, self._display_recommendations, songs, f"Recomendaciones: {mood_or_prompt}")
+                self.after(0, self._display_recommendations, songs, f"Estilo: {mood_or_prompt}")
             except Exception as exc:
                 self.after(0, self._show_placeholder, self.reco_results_frame, f"Error: {exc}")
                 self.after(0, self.log, f"Error obteniendo recomendaciones: {exc}")
             finally:
-                self.after(0, lambda: self.reco_btn.configure(state="normal", text="Recomendar"))
+                def _done() -> None:
+                    self._reco_fetching = False
+                    self.reco_btn.configure(state="normal", text="Buscar estilo")
+
+                self.after(0, _done)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _recommend_from_current_seed(self) -> None:
-        seed: SongItem | None = None
-        if (
-            self.stream_queue_state is not None
-            and self.stream_queue_state.current_song is not None
-            and self.stream_queue_state.current_song.provider == "youtube"
-            and self.stream_queue_state.current_song.video_id
-        ):
-            seed = self.stream_queue_state.current_song.to_song_item()
-        elif self.last_sent_song is not None:
-            seed = self.last_sent_song
-        elif self.queue:
-            seed = self.queue[0]
+        self._recommend_from_stream_history(force=True)
 
-        if seed is None:
-            self._fetch_mood_recommendations("Sorpréndeme")
+    def _recommend_from_stream_history(self, force: bool = False, silent_if_empty: bool = False) -> None:
+        seeds = self._get_stream_seed_songs(max_seeds=4)
+        self._reco_mode = "stream"
+        self._update_reco_vibe_banner()
+
+        if not seeds:
+            if not silent_if_empty:
+                self._fetch_mood_recommendations("Sorpréndeme")
             return
-        self._fetch_similar_to_song(seed)
+
+        sig = tuple(s.video_id for s in seeds[:3])
+        if self._reco_fetching and not force:
+            return
+        self._reco_fetching = True
+        self._last_reco_seed_sig = sig
+
+        self.similar_seed_btn.configure(state="disabled", text="Analizando stream...")
+        self.add_all_reco_btn.configure(state="disabled")
+        seed_preview = ", ".join(
+            (s.title if len(s.title) <= 30 else s.title[:27] + "...")
+            for s in seeds[:3]
+        )
+        self._show_placeholder(
+            self.reco_results_frame,
+            f"Buscando canciones que combinen con lo que están mandando:\n{seed_preview}...",
+        )
+
+        excludes = self._all_known_ids()
+
+        def worker() -> None:
+            try:
+                songs = self.yt.recommend_from_history(
+                    seeds,
+                    limit=10,
+                    max_duration_seconds=self._max_duration_seconds(),
+                    exclude_ids=excludes,
+                    avoid_live_versions=self.config_data.avoid_live_versions,
+                    max_seeds=3,
+                )
+                header = (
+                    f"🎯 Basadas en {len(seeds[:3])} canciones del stream (estudio)"
+                    if len(seeds) > 1
+                    else f"🎯 Similares a: {seeds[0].title[:38]}"
+                )
+                self.after(0, self._display_recommendations, songs, header)
+            except Exception as exc:
+                self.after(0, self._show_placeholder, self.reco_results_frame, f"Error: {exc}")
+                self.after(0, self.log, f"Error generando recomendaciones del stream: {exc}")
+            finally:
+                def _done() -> None:
+                    self._reco_fetching = False
+                    self.similar_seed_btn.configure(state="normal")
+                    self._update_reco_vibe_banner()
+
+                self.after(0, _done)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _fetch_similar_to_song(self, seed_song: SongItem) -> None:
+        self._reco_mode = "single_seed"
+        self._update_reco_vibe_banner()
         self.tabs.set("✨ Recomendaciones")
+        self._reco_fetching = True
         self.add_all_reco_btn.configure(state="disabled")
         self._show_placeholder(
             self.reco_results_frame,
@@ -2720,6 +2948,8 @@ class SongRequesterApp(ctk.CTk):
             except Exception as exc:
                 self.after(0, self._show_placeholder, self.reco_results_frame, f"Error: {exc}")
                 self.after(0, self.log, f"Error buscando similares: {exc}")
+            finally:
+                self.after(0, lambda: setattr(self, "_reco_fetching", False))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2874,6 +3104,30 @@ class SongRequesterApp(ctk.CTk):
     def _apply_nightbot_state(self, state: NightbotQueueState, announce: bool = False) -> None:
         self._nightbot_last_error = ""
         self.stream_queue_state = state
+
+        # Record real songs being played/requested in the stream so recommendations stay aligned
+        seen_new_human = False
+        if state.current_song is not None and state.current_song.provider == "youtube":
+            cur = state.current_song
+            self._record_history(cur.video_id)
+            is_human = (
+                cur.video_id not in self._auto_dj_sent_ids
+                and cur.requester.strip().lower() != "autodj"
+            )
+            if self._remember_stream_song(cur.to_song_item(), is_human=is_human) and is_human:
+                seen_new_human = True
+
+        for tr in state.upcoming:
+            if tr.provider == "youtube":
+                is_human = (
+                    tr.video_id not in self._auto_dj_sent_ids
+                    and tr.requester.strip().lower() != "autodj"
+                )
+                if self._remember_stream_song(tr.to_song_item(), is_human=is_human) and is_human:
+                    seen_new_human = True
+
+        self._update_reco_vibe_banner()
+
         ts = datetime.datetime.fromtimestamp(state.fetched_at).strftime("%H:%M:%S")
         if state.requests_enabled:
             self.stream_status_lbl.configure(
@@ -2890,6 +3144,13 @@ class SongRequesterApp(ctk.CTk):
             self.log(
                 f"📻 Cola de Nightbot (#{state.channel_name}) actualizada: {len(state.upcoming)} en espera."
             )
+
+        # Auto-refresh Recommendations tab live when new songs arrive in the stream
+        if seen_new_human and self._reco_mode == "stream" and not self._reco_fetching:
+            seeds = self._get_stream_seed_songs(max_seeds=3)
+            sig = tuple(s.video_id for s in seeds)
+            if seeds and sig != self._last_reco_seed_sig and self.tabs.get() == "✨ Recomendaciones":
+                self._recommend_from_stream_history(silent_if_empty=True)
 
     def _clear_pending_auto_dj_song(self) -> bool:
         if any(s.is_auto_dj for s in self.queue):
@@ -2946,6 +3207,7 @@ class SongRequesterApp(ctk.CTk):
         self.queue.append(user_song)
         self._save_queue()
         self._refresh_queue_ui()
+        self._update_reco_vibe_banner()
         if not silent:
             if had_auto_dj:
                 self.log(f"⭐ Prioridad para tu canción (reemplazó Auto-DJ): {song.title} ({song.formatted_duration()})")
@@ -4010,6 +4272,11 @@ class SongRequesterApp(ctk.CTk):
 
         # Owner Mode: silent direct Nightbot API (ZERO Twitch chat messages!)
         if self.config_data.owner_mode:
+            if song.is_auto_dj:
+                self._auto_dj_sent_ids.add(song.video_id)
+                self._remember_stream_song(song, is_human=False)
+            else:
+                self._remember_stream_song(song, is_human=True)
             if self.config_data.dry_run and not self._has_nightbot_session():
                 self.log(f"[SIMULACIÓN SIN CHAT] Agregaría directo a Nightbot: {song.title} ({song.url})")
                 self.last_sent_song = song
@@ -4042,6 +4309,11 @@ class SongRequesterApp(ctk.CTk):
         self.last_sent_song = song
         self.last_sent_time = time.time()
         self._record_history(song.video_id)
+        if song.is_auto_dj:
+            self._auto_dj_sent_ids.add(song.video_id)
+            self._remember_stream_song(song, is_human=False)
+        else:
+            self._remember_stream_song(song, is_human=True)
         if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
             self.after(3500, lambda: self._refresh_nightbot_async(force=True))
 
@@ -4145,29 +4417,21 @@ class SongRequesterApp(ctk.CTk):
         self._busy_refill = True
         self._last_auto_dj_attempt = time.time()
         token = self._auto_dj_token
-        self.log("🤖 Auto-DJ: cola sin canciones en espera, preparando 1 sugerencia...")
+        self.log("🤖 Auto-DJ: cola sin canciones en espera, preparando 1 sugerencia según el stream...")
 
-        seed: SongItem | None = None
-        if (
-            self.stream_queue_state is not None
-            and self.stream_queue_state.current_song is not None
-            and self.stream_queue_state.current_song.provider == "youtube"
-            and self.stream_queue_state.current_song.video_id
-        ):
-            seed = self.stream_queue_state.current_song.to_song_item()
-        elif self.last_sent_song is not None:
-            seed = self.last_sent_song
+        seeds = self._get_stream_seed_songs(max_seeds=4)
         excludes = self._all_known_ids()
 
         def worker() -> None:
             try:
-                if seed is not None:
-                    picks = self.yt.recommend_similar(
-                        seed,
-                        limit=1,
+                if seeds:
+                    picks = self.yt.recommend_from_history(
+                        seeds,
+                        limit=3,
                         max_duration_seconds=self._max_duration_seconds(),
                         exclude_ids=excludes,
                         avoid_live_versions=self.config_data.avoid_live_versions,
+                        max_seeds=3,
                     )
                 else:
                     picks = self.yt.recommend_by_mood(
@@ -4197,8 +4461,13 @@ class SongRequesterApp(ctk.CTk):
 
                     pick = picks[0]
                     if self._add_to_queue(pick, silent=True, from_auto_dj=True):
+                        basis = (
+                            f"según {len(seeds[:3])} canciones del stream"
+                            if seeds
+                            else "modo aleatorio"
+                        )
                         self.log(
-                            f"🤖 Auto-DJ preparó 1 sugerencia: {pick.title} (tu canción tiene prioridad)."
+                            f"🤖 Auto-DJ preparó 1 sugerencia ({basis}): {pick.title} (tu canción tiene prioridad)."
                         )
                     if send_after and self.queue:
                         self._dispatch_next_song()

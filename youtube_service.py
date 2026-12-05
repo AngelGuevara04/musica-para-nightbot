@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import random
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
@@ -227,22 +229,25 @@ class YouTubeService:
 
     def __init__(self) -> None:
         self._cache: dict[tuple, tuple[float, list[SongItem]]] = {}
+        self._cache_lock = threading.Lock()
 
     def _cache_get(self, key: tuple) -> list[SongItem] | None:
-        item = self._cache.get(key)
-        if item is None:
-            return None
-        ts, value = item
-        if time.time() - ts > self._CACHE_TTL_SECONDS:
-            self._cache.pop(key, None)
-            return None
-        return list(value)
+        with self._cache_lock:
+            item = self._cache.get(key)
+            if item is None:
+                return None
+            ts, value = item
+            if time.time() - ts > self._CACHE_TTL_SECONDS:
+                self._cache.pop(key, None)
+                return None
+            return list(value)
 
     def _cache_set(self, key: tuple, value: list[SongItem]) -> None:
-        if len(self._cache) >= self._CACHE_MAX_ENTRIES:
-            oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
-            self._cache.pop(oldest_key, None)
-        self._cache[key] = (time.time(), list(value))
+        with self._cache_lock:
+            if len(self._cache) >= self._CACHE_MAX_ENTRIES:
+                oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
+                self._cache.pop(oldest_key, None)
+            self._cache[key] = (time.time(), list(value))
 
     @staticmethod
     def _base_ydl_opts(**extra: Any) -> dict[str, Any]:
@@ -399,6 +404,108 @@ class YouTubeService:
 
         self._cache_set(cache_key, filtered_all)
         return [s for s in filtered_all if s.video_id not in excludes][:limit]
+
+    def recommend_from_history(
+        self,
+        seed_songs: list[SongItem],
+        limit: int = 10,
+        max_duration_seconds: int | None = 480,
+        exclude_ids: Iterable[str] | None = None,
+        avoid_live_versions: bool = True,
+        max_seeds: int = 3,
+    ) -> list[SongItem]:
+        """Blend YouTube Radio Mixes from the most recent stream songs.
+
+        Tracks that appear across multiple recent seeds get a strong relevance
+        boost so recommendations match the actual vibe of songs being requested,
+        while limiting consecutive tracks from the exact same channel/artist.
+        """
+        unique_seeds: list[SongItem] = []
+        seen_seed_ids: set[str] = set()
+        for s in seed_songs:
+            if s and s.video_id and len(s.video_id) == 11 and s.video_id not in seen_seed_ids:
+                seen_seed_ids.add(s.video_id)
+                unique_seeds.append(s)
+        if not unique_seeds:
+            return []
+
+        excludes = set(exclude_ids or []) | seen_seed_ids
+        active_seeds = unique_seeds[: max(1, min(max_seeds, 4))]
+        if len(active_seeds) == 1:
+            return self.recommend_similar(
+                active_seeds[0],
+                limit=limit,
+                max_duration_seconds=max_duration_seconds,
+                exclude_ids=excludes,
+                avoid_live_versions=avoid_live_versions,
+            )
+
+        per_seed_limit = max(limit + 8, 16)
+
+        def _fetch_one(seed: SongItem) -> list[SongItem]:
+            try:
+                return self.recommend_similar(
+                    seed,
+                    limit=per_seed_limit,
+                    max_duration_seconds=max_duration_seconds,
+                    exclude_ids=excludes,
+                    avoid_live_versions=avoid_live_versions,
+                )
+            except Exception:
+                return []
+
+        with ThreadPoolExecutor(max_workers=min(3, len(active_seeds))) as pool:
+            seed_lists = list(pool.map(_fetch_one, active_seeds))
+
+        scores: dict[str, float] = {}
+        hit_counts: dict[str, int] = {}
+        songs_by_id: dict[str, SongItem] = {}
+
+        for seed_idx, candidates in enumerate(seed_lists):
+            # Newer songs in the stream weigh more heavily
+            base_weight = max(2.5, 6.0 - seed_idx * 1.3)
+            for rank, song in enumerate(candidates):
+                vid = song.video_id
+                if vid in excludes:
+                    continue
+                songs_by_id.setdefault(vid, song)
+                prev_hits = hit_counts.get(vid, 0)
+                hit_counts[vid] = prev_hits + 1
+                rank_score = max(0.5, base_weight - rank * 0.22)
+                overlap_bonus = 9.5 if prev_hits >= 1 else 0.0
+                scores[vid] = scores.get(vid, 0.0) + rank_score + overlap_bonus
+
+        if not songs_by_id:
+            return []
+
+        if avoid_live_versions:
+            for vid, song in songs_by_id.items():
+                scores[vid] += studio_score(song) * 1.2
+
+        ranked = sorted(songs_by_id.values(), key=lambda s: scores[s.video_id], reverse=True)
+
+        # Gentle artist/channel diversity: prefer at most 2 per channel in first pass
+        selected: list[SongItem] = []
+        overflow: list[SongItem] = []
+        channel_counts: dict[str, int] = {}
+        for song in ranked:
+            ch_key = song.channel.replace(" - Topic", "").strip().lower()
+            if ch_key and channel_counts.get(ch_key, 0) >= 2:
+                overflow.append(song)
+                continue
+            if ch_key:
+                channel_counts[ch_key] = channel_counts.get(ch_key, 0) + 1
+            selected.append(song)
+            if len(selected) >= limit:
+                break
+
+        if len(selected) < limit:
+            for song in overflow:
+                selected.append(song)
+                if len(selected) >= limit:
+                    break
+
+        return selected[:limit]
 
     def recommend_by_mood(
         self,

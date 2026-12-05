@@ -7,3 +7,4 @@ app/
 *.spec
 config.json
 queue_backup.json
+stream_history.json

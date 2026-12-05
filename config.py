@@ -26,6 +26,7 @@ def get_data_dir() -> Path:
 APP_DIR = get_data_dir()
 CONFIG_FILE = APP_DIR / "config.json"
 QUEUE_FILE = APP_DIR / "queue_backup.json"
+HISTORY_FILE = APP_DIR / "stream_history.json"
 
 
 @dataclass
@@ -112,6 +113,29 @@ def load_queue_backup() -> list[dict]:
         data = json.loads(QUEUE_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list):
             return data
+    except Exception:
+        pass
+    return []
+
+
+def save_stream_history(songs: list[dict]) -> None:
+    try:
+        HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        HISTORY_FILE.write_text(
+            json.dumps(songs[:20], indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def load_stream_history() -> list[dict]:
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data[:20]
     except Exception:
         pass
     return []
