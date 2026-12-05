@@ -98,6 +98,14 @@ class SongRequesterApp(ctk.CTk):
         self._preview_seeking: bool = False
         self._recent_chatters: deque[str] = deque(maxlen=6)
         self._chat_line_count: int = 0
+        self._chat_mode_state: dict[str, object] = {
+            "slow_mode": False,
+            "slow_mode_wait_time": 0,
+            "follower_mode": False,
+            "subscriber_mode": False,
+            "emote_mode": False,
+            "shield_mode": False,
+        }
         self.irc = TwitchIRCClient(
             on_log=lambda msg: self.after(0, self.log, msg),
             on_status=lambda connected, text: self.after(0, self._update_connection_ui, connected, text),
@@ -665,7 +673,7 @@ class SongRequesterApp(ctk.CTk):
             command=self._helix_unban,
         ).grid(row=0, column=5, padx=(3, 0), sticky="ew")
 
-        # ---- Card 2: Twitch Chat Controls (Modes, Clear, Shield, Announcements) ----
+        # ---- Card 2: Twitch Chat Controls (Live-Synced Glowing Toggles) ----
         chat_card = ctk.CTkFrame(
             scroll,
             fg_color=APP_BG,
@@ -676,118 +684,151 @@ class SongRequesterApp(ctk.CTk):
         chat_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
         chat_card.grid_columnconfigure(0, weight=1)
 
+        chat_hdr = ctk.CTkFrame(chat_card, fg_color="transparent")
+        chat_hdr.grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        chat_hdr.grid_columnconfigure(0, weight=1)
+
         ctk.CTkLabel(
-            chat_card,
+            chat_hdr,
             text="💬 Modos del chat y anuncios (Twitch)",
             font=self.f_bold_12,
             text_color=TWITCH_PURPLE,
             anchor="w",
-        ).grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+        ).grid(row=0, column=0, sticky="w")
 
+        self.chat_modes_summary_lbl = ctk.CTkLabel(
+            chat_hdr,
+            text="● Chat normal",
+            font=self.f_tiny,
+            fg_color=PANEL_BG,
+            text_color=TEXT_MUTED,
+            corner_radius=7,
+            padx=8,
+            pady=2,
+        )
+        self.chat_modes_summary_lbl.grid(row=0, column=1, padx=(6, 4))
+
+        ctk.CTkButton(
+            chat_hdr,
+            text="🔄",
+            width=26,
+            height=22,
+            corner_radius=6,
+            font=self.f_tiny,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._refresh_chat_modes_async(announce=True),
+        ).grid(row=0, column=2)
+
+        # Row 1: Slow mode 3-option highlight + Clear chat
         modes1 = ctk.CTkFrame(chat_card, fg_color="transparent")
-        modes1.grid(row=1, column=0, padx=10, pady=(0, 4), sticky="ew")
+        modes1.grid(row=1, column=0, padx=10, pady=(0, 5), sticky="ew")
         for c in range(4):
             modes1.grid_columnconfigure(c, weight=1)
 
-        for col, (txt, payload, desc) in enumerate(
-            [
-                ("🐢 Lento 10s", {"slow_mode": True, "slow_mode_wait_time": 10}, "Modo lento 10s ON"),
-                ("🐢 Lento 30s", {"slow_mode": True, "slow_mode_wait_time": 30}, "Modo lento 30s ON"),
-                ("Lento OFF", {"slow_mode": False}, "Modo lento OFF"),
-                ("🧹 Limpiar chat", None, "Limpiar chat"),
-            ]
-        ):
-            ctk.CTkButton(
-                modes1,
-                text=txt,
-                height=26,
-                corner_radius=6,
-                font=self.f_reg_11,
-                fg_color="#4C2026" if payload is None else ITEM_BG,
-                hover_color=DANGER_RED if payload is None else TWITCH_PURPLE,
-                command=(
-                    self._helix_clear_chat
-                    if payload is None
-                    else (lambda p=payload, d=desc: self._helix_chat_setting(p, d))
-                ),
-            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
+        self.btn_slow_off = ctk.CTkButton(
+            modes1,
+            text="🐢 Lento: OFF",
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=lambda: self._helix_chat_setting({"slow_mode": False}, "Modo lento OFF"),
+        )
+        self.btn_slow_off.grid(row=0, column=0, padx=(0, 3), sticky="ew")
 
+        self.btn_slow_10 = ctk.CTkButton(
+            modes1,
+            text="🐢 Lento 10s",
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=lambda: self._helix_chat_setting(
+                {"slow_mode": True, "slow_mode_wait_time": 10}, "Modo lento 10s ON"
+            ),
+        )
+        self.btn_slow_10.grid(row=0, column=1, padx=3, sticky="ew")
+
+        self.btn_slow_30 = ctk.CTkButton(
+            modes1,
+            text="🐢 Lento 30s",
+            height=30,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=lambda: self._helix_chat_setting(
+                {"slow_mode": True, "slow_mode_wait_time": 30}, "Modo lento 30s ON"
+            ),
+        )
+        self.btn_slow_30.grid(row=0, column=2, padx=3, sticky="ew")
+
+        ctk.CTkButton(
+            modes1,
+            text="🧹 Limpiar chat",
+            height=30,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#4C2026",
+            hover_color=DANGER_RED,
+            command=self._helix_clear_chat,
+        ).grid(row=0, column=3, padx=(3, 0), sticky="ew")
+
+        # Row 2: 1-click glowing toggles (Followers, Subs, Emotes, Shield)
         modes2 = ctk.CTkFrame(chat_card, fg_color="transparent")
-        modes2.grid(row=2, column=0, padx=10, pady=(0, 4), sticky="ew")
+        modes2.grid(row=2, column=0, padx=10, pady=(0, 6), sticky="ew")
         for c in range(4):
             modes2.grid_columnconfigure(c, weight=1)
 
-        for col, (txt, payload, desc) in enumerate(
-            [
-                ("💜 Seguidores ON", {"follower_mode": True, "follower_mode_duration": 0}, "Solo seguidores ON"),
-                ("Seguidores OFF", {"follower_mode": False}, "Solo seguidores OFF"),
-                ("⭐ Subs ON", {"subscriber_mode": True}, "Solo suscriptores ON"),
-                ("Subs OFF", {"subscriber_mode": False}, "Solo suscriptores OFF"),
-            ]
-        ):
-            ctk.CTkButton(
-                modes2,
-                text=txt,
-                height=26,
-                corner_radius=6,
-                font=self.f_reg_11,
-                fg_color=ITEM_BG,
-                hover_color=TWITCH_PURPLE,
-                command=lambda p=payload, d=desc: self._helix_chat_setting(p, d),
-            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
-
-        modes3 = ctk.CTkFrame(chat_card, fg_color="transparent")
-        modes3.grid(row=3, column=0, padx=10, pady=(0, 6), sticky="ew")
-        for c in range(4):
-            modes3.grid_columnconfigure(c, weight=1)
-
-        ctk.CTkButton(
-            modes3,
-            text="😀 Emotes ON",
-            height=26,
-            corner_radius=6,
-            font=self.f_reg_11,
-            fg_color=ITEM_BG,
-            hover_color=TWITCH_PURPLE,
-            command=lambda: self._helix_chat_setting({"emote_mode": True}, "Solo emotes ON"),
-        ).grid(row=0, column=0, padx=(0, 2), sticky="ew")
-
-        ctk.CTkButton(
-            modes3,
-            text="Emotes OFF",
-            height=26,
-            corner_radius=6,
-            font=self.f_reg_11,
-            fg_color=ITEM_BG,
-            hover_color=TWITCH_PURPLE,
-            command=lambda: self._helix_chat_setting({"emote_mode": False}, "Solo emotes OFF"),
-        ).grid(row=0, column=1, padx=2, sticky="ew")
-
-        ctk.CTkButton(
-            modes3,
-            text="🛡️ Escudo ON",
-            height=26,
-            corner_radius=6,
+        self.btn_followers = ctk.CTkButton(
+            modes2,
+            text="💜 Seguidores: OFF",
+            height=32,
+            corner_radius=7,
+            border_width=1,
             font=self.f_bold_11,
-            fg_color="#7F1D1D",
-            hover_color=DANGER_RED,
-            command=lambda: self._helix_shield_mode(True),
-        ).grid(row=0, column=2, padx=2, sticky="ew")
+            command=self._toggle_followers_mode,
+        )
+        self.btn_followers.grid(row=0, column=0, padx=(0, 3), sticky="ew")
 
-        ctk.CTkButton(
-            modes3,
-            text="Escudo OFF",
-            height=26,
-            corner_radius=6,
-            font=self.f_reg_11,
-            fg_color="#1E6B47",
-            hover_color="#228B5A",
-            command=lambda: self._helix_shield_mode(False),
-        ).grid(row=0, column=3, padx=(2, 0), sticky="ew")
+        self.btn_subs = ctk.CTkButton(
+            modes2,
+            text="⭐ Subs: OFF",
+            height=32,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=self._toggle_subs_mode,
+        )
+        self.btn_subs.grid(row=0, column=1, padx=3, sticky="ew")
+
+        self.btn_emotes = ctk.CTkButton(
+            modes2,
+            text="😀 Emotes: OFF",
+            height=32,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=self._toggle_emotes_mode,
+        )
+        self.btn_emotes.grid(row=0, column=2, padx=3, sticky="ew")
+
+        self.btn_shield = ctk.CTkButton(
+            modes2,
+            text="🛡️ Escudo: OFF",
+            height=32,
+            corner_radius=7,
+            border_width=1,
+            font=self.f_bold_11,
+            command=self._toggle_shield_mode,
+        )
+        self.btn_shield.grid(row=0, column=3, padx=(3, 0), sticky="ew")
+
+        self._render_chat_mode_buttons()
 
         # Announcement row
         ann_row = ctk.CTkFrame(chat_card, fg_color="transparent")
-        ann_row.grid(row=4, column=0, padx=10, pady=(2, 10), sticky="ew")
+        ann_row.grid(row=3, column=0, padx=10, pady=(2, 10), sticky="ew")
         ann_row.grid_columnconfigure(0, weight=1)
 
         self.mod_announce_entry = mk_entry(ann_row, "Anuncio destacado en el chat...")
@@ -3543,6 +3584,171 @@ class SongRequesterApp(ctk.CTk):
             )
         if announce:
             self.log(f"🛡️ Permisos Twitch validados ({info.login}): {len(granted)}/{len(mod_scopes)} permisos Mod.")
+        if self.config_data.normalized_channel():
+            self._refresh_chat_modes_async(announce=False)
+
+    def _render_chat_mode_buttons(self) -> None:
+        st = self._chat_mode_state
+        slow_on = bool(st.get("slow_mode"))
+        slow_sec = int(st.get("slow_mode_wait_time") or 0) if slow_on else 0
+        foll_on = bool(st.get("follower_mode"))
+        subs_on = bool(st.get("subscriber_mode"))
+        emote_on = bool(st.get("emote_mode"))
+        shield_on = bool(st.get("shield_mode"))
+
+        # Helper styles: bright glowing active vs muted inactive
+        def style_btn(btn: ctk.CTkButton, active: bool, text: str, danger: bool = False) -> None:
+            if active:
+                if danger:
+                    btn.configure(
+                        text=text,
+                        fg_color="#B91C1C",
+                        hover_color=DANGER_RED,
+                        border_color="#FCA5A5",
+                        text_color="#FFFFFF",
+                    )
+                else:
+                    btn.configure(
+                        text=text,
+                        fg_color="#166534",
+                        hover_color="#15803D",
+                        border_color=SUCCESS_GREEN,
+                        text_color="#FFFFFF",
+                    )
+            else:
+                btn.configure(
+                    text=text,
+                    fg_color=ITEM_BG,
+                    hover_color=BTN_SECONDARY_HOVER,
+                    border_color=CARD_BORDER,
+                    text_color=TEXT_MUTED,
+                )
+
+        # Slow mode 3-button group
+        if not slow_on:
+            self.btn_slow_off.configure(
+                text="🐢 Lento: OFF ●",
+                fg_color=BTN_SECONDARY,
+                hover_color=BTN_SECONDARY_HOVER,
+                border_color=TWITCH_PURPLE,
+                text_color=TEXT_PRIMARY,
+            )
+            style_btn(self.btn_slow_10, False, "🐢 Lento 10s")
+            style_btn(self.btn_slow_30, False, "🐢 Lento 30s")
+        else:
+            style_btn(self.btn_slow_off, False, "Lento OFF")
+            is_30 = slow_sec >= 20
+            style_btn(self.btn_slow_10, not is_30, f"🐢 {slow_sec}s ●" if not is_30 else "🐢 Lento 10s")
+            style_btn(self.btn_slow_30, is_30, f"🐢 {slow_sec}s ●" if is_30 else "🐢 Lento 30s")
+
+        style_btn(
+            self.btn_followers,
+            foll_on,
+            "💜 Seguidores: ON ●" if foll_on else "💜 Seguidores: OFF",
+        )
+        style_btn(
+            self.btn_subs,
+            subs_on,
+            "⭐ Subs: ON ●" if subs_on else "⭐ Subs: OFF",
+        )
+        style_btn(
+            self.btn_emotes,
+            emote_on,
+            "😀 Emotes: ON ●" if emote_on else "😀 Emotes: OFF",
+        )
+        style_btn(
+            self.btn_shield,
+            shield_on,
+            "🛡️ ESCUDO: ON ●" if shield_on else "🛡️ Escudo: OFF",
+            danger=True,
+        )
+
+        # Live summary badge in the card header
+        active_labels: list[str] = []
+        if slow_on:
+            active_labels.append(f"Lento {slow_sec}s")
+        if foll_on:
+            active_labels.append("Seguidores")
+        if subs_on:
+            active_labels.append("Subs")
+        if emote_on:
+            active_labels.append("Emotes")
+        if shield_on:
+            active_labels.append("ESCUDO")
+
+        if not active_labels:
+            self.chat_modes_summary_lbl.configure(
+                text="● Chat normal",
+                fg_color=PANEL_BG,
+                text_color=TEXT_MUTED,
+            )
+        elif shield_on:
+            self.chat_modes_summary_lbl.configure(
+                text="● Activos: " + " • ".join(active_labels),
+                fg_color="#4C1D1D",
+                text_color="#FCA5A5",
+            )
+        else:
+            self.chat_modes_summary_lbl.configure(
+                text="● Activos: " + " • ".join(active_labels),
+                fg_color="#12281D",
+                text_color=SUCCESS_GREEN,
+            )
+
+    def _refresh_chat_modes_async(self, announce: bool = False) -> None:
+        token = self.config_data.oauth_token.strip()
+        channel = self.config_data.normalized_channel()
+        if not token or not channel:
+            return
+
+        def worker() -> None:
+            try:
+                settings = self.helix.get_chat_settings(token, channel)
+                shield = False
+                info = self.helix.token_info
+                if info and info.has_scope("moderator:manage:shield_mode"):
+                    try:
+                        shield = self.helix.get_shield_mode(token, channel)
+                    except Exception:
+                        shield = bool(self._chat_mode_state.get("shield_mode"))
+
+                new_state = {
+                    "slow_mode": bool(settings.get("slow_mode", False)),
+                    "slow_mode_wait_time": int(settings.get("slow_mode_wait_time") or 0),
+                    "follower_mode": bool(settings.get("follower_mode", False)),
+                    "subscriber_mode": bool(settings.get("subscriber_mode", False)),
+                    "emote_mode": bool(settings.get("emote_mode", False)),
+                    "shield_mode": shield,
+                }
+                self.after(0, self._apply_chat_mode_state, new_state, announce)
+            except Exception as exc:
+                if announce:
+                    self.after(0, self.log, f"⚠️ No se pudo leer el estado del chat: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_chat_mode_state(self, state: dict[str, object], announce: bool = False) -> None:
+        self._chat_mode_state.update(state)
+        self._render_chat_mode_buttons()
+        if announce:
+            self.log("🔄 Estado actual de los modos del chat actualizado.")
+
+    def _toggle_followers_mode(self) -> None:
+        new_val = not bool(self._chat_mode_state.get("follower_mode"))
+        payload = {"follower_mode": True, "follower_mode_duration": 0} if new_val else {"follower_mode": False}
+        self._helix_chat_setting(payload, f"Solo seguidores {'ON' if new_val else 'OFF'}")
+
+    def _toggle_subs_mode(self) -> None:
+        new_val = not bool(self._chat_mode_state.get("subscriber_mode"))
+        self._helix_chat_setting({"subscriber_mode": new_val}, f"Solo suscriptores {'ON' if new_val else 'OFF'}")
+
+    def _toggle_emotes_mode(self) -> None:
+        new_val = not bool(self._chat_mode_state.get("emote_mode"))
+        self._helix_chat_setting({"emote_mode": new_val}, f"Solo emotes {'ON' if new_val else 'OFF'}")
+
+    def _toggle_shield_mode(self) -> None:
+        new_val = not bool(self._chat_mode_state.get("shield_mode"))
+        self._helix_shield_mode(new_val)
 
     def _send_raw_chat_cmd(
         self,
@@ -3665,7 +3871,31 @@ class SongRequesterApp(ctk.CTk):
         self._run_helix_action("Limpiar chat", lambda tok, ch: self.helix.clear_chat(tok, ch))
 
     def _helix_chat_setting(self, settings: dict[str, object], label: str) -> None:
-        self._run_helix_action(label, lambda tok, ch: self.helix.update_chat_settings(tok, ch, settings))
+        def action(tok: str, ch: str) -> None:
+            resp = self.helix.update_chat_settings(tok, ch, settings)
+            items = resp.get("data") or []
+            if items:
+                s = items[0]
+                self.after(
+                    0,
+                    self._apply_chat_mode_state,
+                    {
+                        "slow_mode": bool(s.get("slow_mode", False)),
+                        "slow_mode_wait_time": int(s.get("slow_mode_wait_time") or 0),
+                        "follower_mode": bool(s.get("follower_mode", False)),
+                        "subscriber_mode": bool(s.get("subscriber_mode", False)),
+                        "emote_mode": bool(s.get("emote_mode", False)),
+                    },
+                    False,
+                )
+            else:
+                self.after(0, self._apply_chat_mode_state, settings, False)
+
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self._apply_chat_mode_state(settings, False)
+            self.log(f"[SIMULACIÓN TWITCH MOD] {label}")
+            return
+        self._run_helix_action(label, action)
 
     def _helix_announcement(self) -> None:
         msg = self.mod_announce_entry.get().strip()
@@ -3683,7 +3913,16 @@ class SongRequesterApp(ctk.CTk):
         label = "Activar Modo Escudo (anti-raid)" if active else "Desactivar Modo Escudo"
         if active and not messagebox.askyesno("Modo Escudo", "¿Activar el Modo Escudo de emergencia en el canal?"):
             return
-        self._run_helix_action(label, lambda tok, ch: self.helix.set_shield_mode(tok, ch, active))
+
+        def action(tok: str, ch: str) -> None:
+            self.helix.set_shield_mode(tok, ch, active)
+            self.after(0, self._apply_chat_mode_state, {"shield_mode": active}, False)
+
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self._apply_chat_mode_state({"shield_mode": active}, False)
+            self.log(f"[SIMULACIÓN TWITCH MOD] {label}")
+            return
+        self._run_helix_action(label, action)
 
     # ------------------------------------------------------------------
     # Auto-Sender & Bot Feedback

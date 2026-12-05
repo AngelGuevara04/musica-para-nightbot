@@ -251,6 +251,18 @@ class TwitchHelixClient:
             json_body={"message": message.strip()[:500], "color": color},
         )
 
+    def get_shield_mode(self, oauth_token: str, channel_login: str) -> bool:
+        info = self._require_scope(oauth_token, "moderator:manage:shield_mode")
+        broadcaster_id = self.resolve_user_id(oauth_token, channel_login)
+        data = self._helix(
+            oauth_token,
+            "/moderation/shield_mode",
+            method="GET",
+            params={"broadcaster_id": broadcaster_id, "moderator_id": info.user_id},
+        )
+        items = data.get("data") or []
+        return bool(items[0].get("is_active")) if items else False
+
     def set_shield_mode(self, oauth_token: str, channel_login: str, is_active: bool) -> None:
         info = self._require_scope(oauth_token, "moderator:manage:shield_mode")
         broadcaster_id = self.resolve_user_id(oauth_token, channel_login)
