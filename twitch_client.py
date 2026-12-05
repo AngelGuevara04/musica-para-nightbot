@@ -80,11 +80,13 @@ class TwitchIRCClient:
         on_status: Callable[[bool, str], None] | None = None,
         on_bot_feedback: Callable[[str, str], None] | None = None,
         on_mod_status: Callable[[bool], None] | None = None,
+        on_chat_message: Callable[[str, str], None] | None = None,
     ) -> None:
         self.on_log = on_log or (lambda msg: None)
         self.on_status = on_status or (lambda connected, text: None)
         self.on_bot_feedback = on_bot_feedback or (lambda kind, text: None)
         self.on_mod_status = on_mod_status or (lambda is_mod: None)
+        self.on_chat_message = on_chat_message or (lambda sender, text: None)
 
         self._sock: ssl.SSLSocket | None = None
         self._thread: threading.Thread | None = None
@@ -251,6 +253,7 @@ class TwitchIRCClient:
         if msg is None:
             return
 
+        self.on_chat_message(msg.sender, msg.text)
         self._inspect_bot_reply(msg)
 
     def _inspect_userstate(self, line: str) -> None:

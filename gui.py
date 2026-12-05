@@ -21,6 +21,7 @@ from nightbot_service import (
     NightbotTokenBundle,
 )
 from twitch_client import TwitchIRCClient
+from twitch_helix import RECOMMENDED_MOD_SCOPES, TokenInfo, TwitchHelixClient
 from updater import (
     APP_VERSION,
     UpdateInfo,
@@ -88,17 +89,21 @@ class SongRequesterApp(ctk.CTk):
         self.config_data: AppConfig = load_config()
         self.yt = YouTubeService()
         self.nightbot = NightbotService()
+        self.helix = TwitchHelixClient()
         self.preview = AudioPreviewPlayer(
             on_state=lambda st, song, detail: self.after(0, self._on_preview_state, st, song, detail),
             on_progress=lambda pos, dur: self.after(0, self._on_preview_progress, pos, dur),
         )
         self._preview_duration: float = 0.0
         self._preview_seeking: bool = False
+        self._recent_chatters: deque[str] = deque(maxlen=6)
+        self._chat_line_count: int = 0
         self.irc = TwitchIRCClient(
             on_log=lambda msg: self.after(0, self.log, msg),
             on_status=lambda connected, text: self.after(0, self._update_connection_ui, connected, text),
             on_bot_feedback=lambda kind, text: self.after(0, self._handle_bot_feedback, kind, text),
             on_mod_status=lambda is_mod: self.after(0, self._on_irc_mod_detected, is_mod),
+            on_chat_message=lambda sender, text: self.after(0, self._on_live_chat_message, sender, text),
         )
         self._irc_is_mod: bool = False
 
@@ -303,10 +308,12 @@ class SongRequesterApp(ctk.CTk):
 
         self.tab_search = self.tabs.add("🔍 Buscar canción")
         self.tab_reco = self.tabs.add("✨ Recomendaciones")
+        self.tab_mod = self.tabs.add("🛡️ Moderador")
         self.tab_config = self.tabs.add("⚙️ Configuración")
 
         self._build_search_tab()
         self._build_reco_tab()
+        self._build_mod_tab()
         self._build_config_tab()
         self._build_preview_bar(left_panel)
 
@@ -486,6 +493,548 @@ class SongRequesterApp(ctk.CTk):
             self.reco_results_frame,
             "Elige un estilo arriba, escribe un artista/ambiente o pulsa '✨ Similares' en cualquier canción.",
         )
+
+    def _build_mod_tab(self) -> None:
+        scroll = ctk.CTkScrollableFrame(self.tab_mod, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=6, pady=6)
+        scroll.grid_columnconfigure(0, weight=1)
+
+        def mk_entry(parent: ctk.CTkBaseClass, placeholder: str) -> ctk.CTkEntry:
+            return ctk.CTkEntry(
+                parent,
+                placeholder_text=placeholder,
+                height=32,
+                corner_radius=8,
+                fg_color=PANEL_BG,
+                border_color=CARD_BORDER,
+                font=self.f_reg_12,
+            )
+
+        # ---- Top Bar: Twitch Mod Permissions Status ----
+        perm_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        perm_card.grid(row=0, column=0, padx=6, pady=(2, 8), sticky="ew")
+        perm_card.grid_columnconfigure(0, weight=1)
+
+        self.mod_perm_lbl = ctk.CTkLabel(
+            perm_card,
+            text="🛡️ Panel completo de Moderador (Nightbot + Twitch)",
+            font=self.f_bold_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+            wraplength=360,
+            justify="left",
+        )
+        self.mod_perm_lbl.grid(row=0, column=0, padx=(10, 6), pady=8, sticky="ew")
+
+        perm_btns = ctk.CTkFrame(perm_card, fg_color="transparent")
+        perm_btns.grid(row=0, column=1, padx=(4, 10), pady=6, sticky="e")
+
+        ctk.CTkButton(
+            perm_btns,
+            text="🔄 Validar",
+            width=74,
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: self._validate_helix_scopes_async(announce=True),
+        ).pack(side="left", padx=(0, 4))
+
+        ctk.CTkButton(
+            perm_btns,
+            text="🔑 Permisos Mod",
+            width=114,
+            height=26,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._show_token_help,
+        ).pack(side="left")
+
+        # ---- Card 1: User Moderation (Timeout, Ban, Unban, Permit) ----
+        user_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        user_card.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        user_card.grid_columnconfigure(0, weight=1)
+        user_card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            user_card,
+            text="👤 Moderar usuario (toca un nombre reciente o escríbelo)",
+            font=self.f_bold_12,
+            text_color=SUCCESS_GREEN,
+            anchor="w",
+        ).grid(row=0, column=0, columnspan=2, padx=10, pady=(8, 4), sticky="ew")
+
+        self.recent_chatters_frame = ctk.CTkFrame(user_card, fg_color="transparent")
+        self.recent_chatters_frame.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 4), sticky="ew")
+        ctk.CTkLabel(
+            self.recent_chatters_frame,
+            text="Aquí aparecerán los usuarios activos del chat para seleccionarlos con 1 clic.",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+        ).pack(side="left")
+
+        self.mod_target_entry = mk_entry(user_card, "Usuario (ej: viewer123)")
+        self.mod_target_entry.grid(row=2, column=0, padx=(10, 4), pady=4, sticky="ew")
+
+        self.mod_reason_entry = mk_entry(user_card, "Motivo (opcional)")
+        self.mod_reason_entry.grid(row=2, column=1, padx=(4, 10), pady=4, sticky="ew")
+
+        u_btns = ctk.CTkFrame(user_card, fg_color="transparent")
+        u_btns.grid(row=3, column=0, columnspan=2, padx=10, pady=(4, 10), sticky="ew")
+        for c in range(6):
+            u_btns.grid_columnconfigure(c, weight=1)
+
+        ctk.CTkButton(
+            u_btns,
+            text="🔗 Permit",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._mod_permit_user,
+        ).grid(row=0, column=0, padx=(0, 3), sticky="ew")
+
+        ctk.CTkButton(
+            u_btns,
+            text="⏱ 1m",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#8A4B08",
+            hover_color="#B45309",
+            command=lambda: self._helix_timeout_ban(60),
+        ).grid(row=0, column=1, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            u_btns,
+            text="⏱ 5m",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#8A4B08",
+            hover_color="#B45309",
+            command=lambda: self._helix_timeout_ban(300),
+        ).grid(row=0, column=2, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            u_btns,
+            text="⏱ 10m",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#8A4B08",
+            hover_color="#B45309",
+            command=lambda: self._helix_timeout_ban(600),
+        ).grid(row=0, column=3, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            u_btns,
+            text="🔨 Ban",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#7F1D1D",
+            hover_color=DANGER_RED,
+            command=lambda: self._helix_timeout_ban(None),
+        ).grid(row=0, column=4, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            u_btns,
+            text="✅ Unban",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=self._helix_unban,
+        ).grid(row=0, column=5, padx=(3, 0), sticky="ew")
+
+        # ---- Card 2: Twitch Chat Controls (Modes, Clear, Shield, Announcements) ----
+        chat_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        chat_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
+        chat_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            chat_card,
+            text="💬 Modos del chat y anuncios (Twitch)",
+            font=self.f_bold_12,
+            text_color=TWITCH_PURPLE,
+            anchor="w",
+        ).grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+
+        modes1 = ctk.CTkFrame(chat_card, fg_color="transparent")
+        modes1.grid(row=1, column=0, padx=10, pady=(0, 4), sticky="ew")
+        for c in range(4):
+            modes1.grid_columnconfigure(c, weight=1)
+
+        for col, (txt, payload, desc) in enumerate(
+            [
+                ("🐢 Lento 10s", {"slow_mode": True, "slow_mode_wait_time": 10}, "Modo lento 10s ON"),
+                ("🐢 Lento 30s", {"slow_mode": True, "slow_mode_wait_time": 30}, "Modo lento 30s ON"),
+                ("Lento OFF", {"slow_mode": False}, "Modo lento OFF"),
+                ("🧹 Limpiar chat", None, "Limpiar chat"),
+            ]
+        ):
+            ctk.CTkButton(
+                modes1,
+                text=txt,
+                height=26,
+                corner_radius=6,
+                font=self.f_reg_11,
+                fg_color="#4C2026" if payload is None else ITEM_BG,
+                hover_color=DANGER_RED if payload is None else TWITCH_PURPLE,
+                command=(
+                    self._helix_clear_chat
+                    if payload is None
+                    else (lambda p=payload, d=desc: self._helix_chat_setting(p, d))
+                ),
+            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
+
+        modes2 = ctk.CTkFrame(chat_card, fg_color="transparent")
+        modes2.grid(row=2, column=0, padx=10, pady=(0, 4), sticky="ew")
+        for c in range(4):
+            modes2.grid_columnconfigure(c, weight=1)
+
+        for col, (txt, payload, desc) in enumerate(
+            [
+                ("💜 Seguidores ON", {"follower_mode": True, "follower_mode_duration": 0}, "Solo seguidores ON"),
+                ("Seguidores OFF", {"follower_mode": False}, "Solo seguidores OFF"),
+                ("⭐ Subs ON", {"subscriber_mode": True}, "Solo suscriptores ON"),
+                ("Subs OFF", {"subscriber_mode": False}, "Solo suscriptores OFF"),
+            ]
+        ):
+            ctk.CTkButton(
+                modes2,
+                text=txt,
+                height=26,
+                corner_radius=6,
+                font=self.f_reg_11,
+                fg_color=ITEM_BG,
+                hover_color=TWITCH_PURPLE,
+                command=lambda p=payload, d=desc: self._helix_chat_setting(p, d),
+            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
+
+        modes3 = ctk.CTkFrame(chat_card, fg_color="transparent")
+        modes3.grid(row=3, column=0, padx=10, pady=(0, 6), sticky="ew")
+        for c in range(4):
+            modes3.grid_columnconfigure(c, weight=1)
+
+        ctk.CTkButton(
+            modes3,
+            text="😀 Emotes ON",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._helix_chat_setting({"emote_mode": True}, "Solo emotes ON"),
+        ).grid(row=0, column=0, padx=(0, 2), sticky="ew")
+
+        ctk.CTkButton(
+            modes3,
+            text="Emotes OFF",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._helix_chat_setting({"emote_mode": False}, "Solo emotes OFF"),
+        ).grid(row=0, column=1, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            modes3,
+            text="🛡️ Escudo ON",
+            height=26,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color="#7F1D1D",
+            hover_color=DANGER_RED,
+            command=lambda: self._helix_shield_mode(True),
+        ).grid(row=0, column=2, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            modes3,
+            text="Escudo OFF",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=lambda: self._helix_shield_mode(False),
+        ).grid(row=0, column=3, padx=(2, 0), sticky="ew")
+
+        # Announcement row
+        ann_row = ctk.CTkFrame(chat_card, fg_color="transparent")
+        ann_row.grid(row=4, column=0, padx=10, pady=(2, 10), sticky="ew")
+        ann_row.grid_columnconfigure(0, weight=1)
+
+        self.mod_announce_entry = mk_entry(ann_row, "Anuncio destacado en el chat...")
+        self.mod_announce_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        self.mod_announce_entry.bind("<Return>", lambda _e: self._helix_announcement())
+
+        self.mod_announce_color = ctk.CTkOptionMenu(
+            ann_row,
+            values=["purple", "blue", "green", "orange", "primary"],
+            width=86,
+            height=32,
+            fg_color=BTN_SECONDARY,
+            button_color=TWITCH_PURPLE,
+            font=self.f_reg_11,
+        )
+        self.mod_announce_color.set("purple")
+        self.mod_announce_color.grid(row=0, column=1, padx=(0, 6))
+
+        ctk.CTkButton(
+            ann_row,
+            text="📢 Anunciar",
+            width=96,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._helix_announcement,
+        ).grid(row=0, column=2)
+
+        # ---- Card 3: Stream Info, Polls & Nightbot Commands/Filters ----
+        nb_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        nb_card.grid(row=3, column=0, padx=6, pady=(0, 8), sticky="ew")
+        nb_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            nb_card,
+            text="📺 Stream y Nightbot (Título, Juego, Encuestas y Comandos)",
+            font=self.f_bold_12,
+            text_color=WARN_AMBER,
+            anchor="w",
+        ).grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
+
+        # Title
+        t_row = ctk.CTkFrame(nb_card, fg_color="transparent")
+        t_row.grid(row=1, column=0, padx=10, pady=3, sticky="ew")
+        t_row.grid_columnconfigure(0, weight=1)
+        self.mod_title_entry = mk_entry(t_row, "Nuevo título del stream...")
+        self.mod_title_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        ctk.CTkButton(
+            t_row,
+            text="📝 Cambiar título",
+            width=116,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._send_raw_chat_cmd("!title", self.mod_title_entry.get(), clear_entry=self.mod_title_entry),
+        ).grid(row=0, column=1)
+
+        # Game
+        g_row = ctk.CTkFrame(nb_card, fg_color="transparent")
+        g_row.grid(row=2, column=0, padx=10, pady=3, sticky="ew")
+        g_row.grid_columnconfigure(0, weight=1)
+        self.mod_game_entry = mk_entry(g_row, "Nuevo juego / categoría (ej: Just Chatting, Fortnite)...")
+        self.mod_game_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        ctk.CTkButton(
+            g_row,
+            text="🎮 Cambiar juego",
+            width=116,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._send_raw_chat_cmd("!game", self.mod_game_entry.get(), clear_entry=self.mod_game_entry),
+        ).grid(row=0, column=1)
+
+        # Poll
+        p_row = ctk.CTkFrame(nb_card, fg_color="transparent")
+        p_row.grid(row=3, column=0, padx=10, pady=3, sticky="ew")
+        p_row.grid_columnconfigure(0, weight=1)
+        self.mod_poll_entry = mk_entry(p_row, "Encuesta: Pregunta | Opción 1 | Opción 2")
+        self.mod_poll_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        ctk.CTkButton(
+            p_row,
+            text="📊 Crear",
+            width=66,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._send_raw_chat_cmd("!poll new", self.mod_poll_entry.get(), require_arg=True, clear_entry=self.mod_poll_entry),
+        ).grid(row=0, column=1, padx=(0, 4))
+        ctk.CTkButton(
+            p_row,
+            text="Resultados",
+            width=76,
+            height=32,
+            corner_radius=8,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: self._send_raw_chat_cmd("!poll results", ""),
+        ).grid(row=0, column=2)
+
+        # Custom commands
+        c_row = ctk.CTkFrame(nb_card, fg_color="transparent")
+        c_row.grid(row=4, column=0, padx=10, pady=(5, 4), sticky="ew")
+        c_row.grid_columnconfigure(1, weight=1)
+        self.mod_cmd_name = mk_entry(c_row, "!comando")
+        self.mod_cmd_name.configure(width=105)
+        self.mod_cmd_name.grid(row=0, column=0, padx=(0, 6))
+        self.mod_cmd_resp = mk_entry(c_row, "Respuesta del comando...")
+        self.mod_cmd_resp.grid(row=0, column=1, sticky="ew")
+
+        c_btns = ctk.CTkFrame(nb_card, fg_color="transparent")
+        c_btns.grid(row=5, column=0, padx=10, pady=(0, 6), sticky="ew")
+        for col in range(4):
+            c_btns.grid_columnconfigure(col, weight=1)
+
+        ctk.CTkButton(
+            c_btns,
+            text="+ Crear cmd",
+            height=26,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=lambda: self._mod_nightbot_command("add"),
+        ).grid(row=0, column=0, padx=(0, 2), sticky="ew")
+
+        ctk.CTkButton(
+            c_btns,
+            text="✏️ Editar cmd",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._mod_nightbot_command("edit"),
+        ).grid(row=0, column=1, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            c_btns,
+            text="🗑 Borrar cmd",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color="#4C2026",
+            hover_color=DANGER_RED,
+            command=lambda: self._mod_nightbot_command("delete"),
+        ).grid(row=0, column=2, padx=2, sticky="ew")
+
+        ctk.CTkButton(
+            c_btns,
+            text="📋 Ver lista",
+            height=26,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: self._send_raw_chat_cmd("!commands", ""),
+        ).grid(row=0, column=3, padx=(2, 0), sticky="ew")
+
+        # Nightbot anti-spam filters quick toggles
+        f_row = ctk.CTkFrame(nb_card, fg_color="transparent")
+        f_row.grid(row=6, column=0, padx=10, pady=(2, 10), sticky="ew")
+        for col in range(4):
+            f_row.grid_columnconfigure(col, weight=1)
+
+        for col, (txt, cmd_str) in enumerate(
+            [
+                ("🔗 Links ON", "!filters links enable"),
+                ("Links OFF", "!filters links disable"),
+                ("🔠 Mayús ON", "!filters caps enable"),
+                ("Mayús OFF", "!filters caps disable"),
+            ]
+        ):
+            ctk.CTkButton(
+                f_row,
+                text=txt,
+                height=24,
+                corner_radius=6,
+                font=self.f_reg_11,
+                fg_color=ITEM_BG,
+                hover_color=BTN_SECONDARY_HOVER,
+                command=lambda c=cmd_str: self._send_raw_chat_cmd(c, ""),
+            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
+
+        # ---- Card 4: Live Compact Chat Feed + Quick Reply ----
+        live_card = ctk.CTkFrame(
+            scroll,
+            fg_color=APP_BG,
+            border_width=1,
+            border_color=CARD_BORDER,
+            corner_radius=10,
+        )
+        live_card.grid(row=4, column=0, padx=6, pady=(0, 8), sticky="ew")
+        live_card.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            live_card,
+            text="💬 Chat en vivo del canal",
+            font=self.f_bold_12,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+        ).grid(row=0, column=0, padx=10, pady=(8, 4), sticky="ew")
+
+        self.live_chat_box = ctk.CTkTextbox(
+            live_card,
+            height=135,
+            state="disabled",
+            wrap="word",
+            fg_color=PANEL_BG,
+            font=self.f_reg_11,
+            corner_radius=8,
+        )
+        self.live_chat_box.grid(row=1, column=0, padx=10, pady=(0, 6), sticky="ew")
+
+        say_row = ctk.CTkFrame(live_card, fg_color="transparent")
+        say_row.grid(row=2, column=0, padx=10, pady=(0, 10), sticky="ew")
+        say_row.grid_columnconfigure(0, weight=1)
+
+        self.mod_chat_entry = mk_entry(say_row, "Enviar mensaje o comando al chat...")
+        self.mod_chat_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        self.mod_chat_entry.bind("<Return>", lambda _e: self._mod_send_free_chat())
+
+        ctk.CTkButton(
+            say_row,
+            text="Enviar",
+            width=78,
+            height=32,
+            corner_radius=8,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._mod_send_free_chat,
+        ).grid(row=0, column=1)
 
     def _build_config_tab(self) -> None:
         scroll = ctk.CTkScrollableFrame(self.tab_config, fg_color="transparent")
@@ -1809,6 +2358,7 @@ class SongRequesterApp(ctk.CTk):
         self.config_data.moderator_mode = bool(self.cfg_mod_mode.get())
 
         save_config(self.config_data)
+        self.helix.reset()
         self._update_channel_pill()
         self._apply_mode_visibility()
         self._sync_mod_ui()
@@ -1817,6 +2367,8 @@ class SongRequesterApp(ctk.CTk):
         self._refresh_queue_ui(force=True)
         if self.config_data.normalized_channel() and self.config_data.sync_nightbot_queue:
             self._refresh_nightbot_async(force=True)
+        if self.config_data.oauth_token.strip():
+            self._validate_helix_scopes_async(announce=False)
 
     def _toggle_token_visibility(self) -> None:
         self._token_visible = not self._token_visible
@@ -1826,23 +2378,26 @@ class SongRequesterApp(ctk.CTk):
     def _show_token_help(self) -> None:
         win = ctk.CTkToplevel(self)
         win.title("Cómo obtener tu token OAuth de Twitch")
-        win.geometry("540x360")
+        win.geometry("580x440")
         win.configure(fg_color=APP_BG)
         win.transient(self)
         win.grab_set()
 
         text = (
-            "Para enviar comandos al chat de Twitch desde tu cuenta de forma oficial y segura:\n\n"
-            "1. Abre twitchtokengenerator.com o usa Twitch CLI.\n"
-            "2. Elige 'Custom Scope Token' y activa SOLO estos dos permisos:\n"
+            "1. Abre twitchtokengenerator.com y elige 'Custom Scope Token'.\n\n"
+            "2. Permisos BÁSICOS (para pedir canciones y usar comandos de Nightbot):\n"
             "   • chat:read\n"
-            "   • chat:edit\n"
-            "3. Inicia sesión con tu cuenta de Twitch y autoriza.\n"
-            "4. Copia el 'Access Token' generado y pégalo en el campo 'Token OAuth de chat'.\n"
-            "   (La app agregará el prefijo 'oauth:' automáticamente si no lo incluye).\n\n"
-            "Seguridad:\n"
-            "• Nunca compartas tu token ni subas config.json a internet.\n"
-            "• Puedes revocar el token cuando quieras desde Configuración -> Conexiones en Twitch."
+            "   • chat:edit\n\n"
+            "3. Permisos EXTRA DE MODERADOR (actívalos también si quieres usar Timeout, Ban,\n"
+            "   Limpiar chat, Modo lento, Solo seguidores/subs/emotes, Anuncios y Escudo):\n"
+            "   • moderator:manage:banned_users\n"
+            "   • moderator:manage:chat_messages\n"
+            "   • moderator:manage:chat_settings\n"
+            "   • moderator:manage:announcements\n"
+            "   • moderator:manage:shield_mode\n\n"
+            "4. Inicia sesión con tu cuenta de Twitch, autoriza y copia el 'Access Token'.\n"
+            "5. Pégalo en ⚙️ Configuración → 'Token de chat' y pulsa Guardar.\n\n"
+            "Seguridad: Nunca compartas tu token. Puedes revocarlo cuando quieras desde Twitch."
         )
 
         box = ctk.CTkTextbox(win, wrap="word", font=self.f_reg_12, fg_color=PANEL_BG)
@@ -2013,6 +2568,8 @@ class SongRequesterApp(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_twitch_connected(self) -> None:
+        if self.config_data.oauth_token.strip():
+            self._validate_helix_scopes_async(announce=False)
         if (
             self.config_data.auto_start
             and not self.auto_running
@@ -2888,6 +3445,245 @@ class SongRequesterApp(ctk.CTk):
                 self.after(0, self.log, f"⚠️ Error en acción Nightbot ({action}): {exc}")
 
         threading.Thread(target=worker, daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # Full Moderator Tab: Live Chat Picker, Nightbot Channel Tools & Twitch Helix
+    # ------------------------------------------------------------------
+    def _on_live_chat_message(self, sender: str, text: str) -> None:
+        ts = datetime.datetime.now().strftime("%H:%M")
+        self.live_chat_box.configure(state="normal")
+        self.live_chat_box.insert("end", f"[{ts}] {sender}: {text}\n")
+        self._chat_line_count += 1
+        if self._chat_line_count > 80:
+            self.live_chat_box.delete("1.0", "2.0")
+            self._chat_line_count = 80
+        self.live_chat_box.see("end")
+        self.live_chat_box.configure(state="disabled")
+
+        # Track recent non-bot human chatters for 1-click user moderation
+        low = sender.lower()
+        bots = {b.lower() for b in self.config_data.bot_usernames}
+        if low and low not in bots and low != self.config_data.normalized_username():
+            if low in self._recent_chatters:
+                self._recent_chatters.remove(low)
+            self._recent_chatters.appendleft(low)
+            self._refresh_recent_chatters()
+
+    def _refresh_recent_chatters(self) -> None:
+        for w in self.recent_chatters_frame.winfo_children():
+            w.destroy()
+        if not self._recent_chatters:
+            return
+        for user in list(self._recent_chatters)[:6]:
+            ctk.CTkButton(
+                self.recent_chatters_frame,
+                text=f"@{user}",
+                height=22,
+                width=10,
+                corner_radius=10,
+                font=self.f_tiny,
+                fg_color=ITEM_BG,
+                hover_color=TWITCH_PURPLE,
+                command=lambda u=user: self._select_mod_target(u),
+            ).pack(side="left", padx=(0, 4))
+
+    def _select_mod_target(self, username: str) -> None:
+        self.mod_target_entry.delete(0, "end")
+        self.mod_target_entry.insert(0, username)
+
+    def _validate_helix_scopes_async(self, announce: bool = False) -> None:
+        token = self.config_data.oauth_token.strip()
+        if not token:
+            self.mod_perm_lbl.configure(
+                text="⚠️ Falta tu token OAuth de Twitch en ⚙️ Configuración.",
+                text_color=WARN_AMBER,
+            )
+            return
+
+        def worker() -> None:
+            try:
+                info = self.helix.validate_token(token, force=True)
+                self.after(0, self._apply_helix_perm_status, info, announce, None)
+            except Exception as exc:
+                self.after(0, self._apply_helix_perm_status, None, announce, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_helix_perm_status(
+        self,
+        info: TokenInfo | None,
+        announce: bool,
+        error: str | None,
+    ) -> None:
+        if error or info is None:
+            self.mod_perm_lbl.configure(
+                text=f"⚠️ No se pudieron validar permisos de Twitch: {error}",
+                text_color=DANGER_RED,
+            )
+            if announce:
+                self.log(f"⚠️ Error validando token Twitch: {error}")
+            return
+
+        mod_scopes = [s for s in RECOMMENDED_MOD_SCOPES if s.startswith("moderator:")]
+        granted = [s for s in mod_scopes if info.has_scope(s)]
+        if len(granted) == len(mod_scopes):
+            self.mod_perm_lbl.configure(
+                text=f"✅ Permisos completos de Moderador activos ({info.login})",
+                text_color=SUCCESS_GREEN,
+            )
+        elif granted:
+            self.mod_perm_lbl.configure(
+                text=f"⚠️ Permisos Mod parciales ({len(granted)}/{len(mod_scopes)}) • Pulsa '🔑 Permisos Mod' para todos",
+                text_color=WARN_AMBER,
+            )
+        else:
+            self.mod_perm_lbl.configure(
+                text="ℹ️ Nightbot listo • Para Timeout/Ban/Modos de chat activa '🔑 Permisos Mod' en tu token",
+                text_color=WARN_AMBER,
+            )
+        if announce:
+            self.log(f"🛡️ Permisos Twitch validados ({info.login}): {len(granted)}/{len(mod_scopes)} permisos Mod.")
+
+    def _send_raw_chat_cmd(
+        self,
+        command: str,
+        arg: str = "",
+        require_arg: bool = False,
+        clear_entry: ctk.CTkEntry | None = None,
+    ) -> None:
+        clean_arg = arg.strip()
+        if require_arg and not clean_arg:
+            messagebox.showinfo("Falta texto", "Escribe el texto antes de enviar este comando.")
+            return
+        full_cmd = f"{command} {clean_arg}".strip() if clean_arg else command.strip()
+
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self.log(f"[SIMULACIÓN CHAT] Enviaría: {full_cmd}")
+        elif self.irc.is_connected:
+            try:
+                self.irc.send_chat_message(full_cmd)
+                self.log(f"💬 Enviado al chat: {full_cmd}")
+            except Exception as exc:
+                self.log(f"⚠️ Error al enviar '{full_cmd}': {exc}")
+                return
+        else:
+            messagebox.showwarning("Sin conexión", "Conéctate al chat de Twitch primero (botón superior derecho).")
+            return
+
+        if clear_entry is not None:
+            clear_entry.delete(0, "end")
+
+    def _mod_permit_user(self) -> None:
+        target = self.mod_target_entry.get().strip().lstrip("@")
+        if not target:
+            messagebox.showinfo("Falta usuario", "Escribe o selecciona un usuario primero.")
+            return
+        self._send_raw_chat_cmd("!permit", target)
+
+    def _mod_nightbot_command(self, action: str) -> None:
+        name = self.mod_cmd_name.get().strip()
+        resp = self.mod_cmd_resp.get().strip()
+        if not name:
+            messagebox.showinfo("Falta nombre", "Escribe el nombre del comando (ej: !redes).")
+            return
+        if not name.startswith("!"):
+            name = "!" + name
+        if action in ("add", "edit") and not resp:
+            messagebox.showinfo("Falta respuesta", "Escribe la respuesta del comando.")
+            return
+        if action == "delete":
+            if not messagebox.askyesno("Borrar comando", f"¿Seguro que quieres borrar el comando {name}?"):
+                return
+            self._send_raw_chat_cmd(f"!commands delete {name}", "")
+        else:
+            self._send_raw_chat_cmd(f"!commands {action} {name}", resp)
+            self.mod_cmd_name.delete(0, "end")
+            self.mod_cmd_resp.delete(0, "end")
+
+    def _mod_send_free_chat(self) -> None:
+        msg = self.mod_chat_entry.get().strip()
+        if not msg:
+            return
+        self._send_raw_chat_cmd(msg, "", clear_entry=self.mod_chat_entry)
+
+    def _run_helix_action(self, label: str, fn: callable) -> None:
+        token = self.config_data.oauth_token.strip()
+        channel = self.config_data.normalized_channel()
+        if not channel:
+            messagebox.showwarning("Falta canal", "Configura el canal en ⚙️ Configuración.")
+            return
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self.log(f"[SIMULACIÓN TWITCH MOD] {label}")
+            return
+        if not token:
+            messagebox.showwarning("Falta token", "Configura tu token OAuth de Twitch en ⚙️ Configuración.")
+            return
+
+        def worker() -> None:
+            try:
+                fn(token, channel)
+                self.after(0, self.log, f"🛡️ [Twitch Mod] {label} — ¡Listo!")
+            except PermissionError as perm_err:
+                self.after(0, self.log, f"⚠️ {perm_err}")
+                self.after(0, lambda e=perm_err: messagebox.showwarning("Falta permiso en el token", str(e)))
+            except Exception as exc:
+                self.after(0, self.log, f"⚠️ Error en '{label}': {exc}")
+                self.after(0, lambda e=exc: messagebox.showerror("Error de moderación", str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _helix_timeout_ban(self, duration_seconds: int | None) -> None:
+        target = self.mod_target_entry.get().strip().lstrip("@")
+        reason = self.mod_reason_entry.get().strip()
+        if not target:
+            messagebox.showinfo("Falta usuario", "Escribe o selecciona un usuario primero.")
+            return
+        if duration_seconds is None:
+            if not messagebox.askyesno("Confirmar Ban", f"¿Seguro que quieres BANEAR permanentemente a @{target}?"):
+                return
+            label = f"Banear a @{target}"
+        else:
+            label = f"Timeout {duration_seconds // 60}m a @{target}"
+        self._run_helix_action(
+            label,
+            lambda tok, ch: self.helix.timeout_or_ban(tok, ch, target, duration_seconds, reason),
+        )
+
+    def _helix_unban(self) -> None:
+        target = self.mod_target_entry.get().strip().lstrip("@")
+        if not target:
+            messagebox.showinfo("Falta usuario", "Escribe el usuario que quieres desbanear.")
+            return
+        self._run_helix_action(
+            f"Desbanear a @{target}",
+            lambda tok, ch: self.helix.unban(tok, ch, target),
+        )
+
+    def _helix_clear_chat(self) -> None:
+        if not messagebox.askyesno("Limpiar chat", "¿Seguro que quieres borrar todos los mensajes del chat?"):
+            return
+        self._run_helix_action("Limpiar chat", lambda tok, ch: self.helix.clear_chat(tok, ch))
+
+    def _helix_chat_setting(self, settings: dict[str, object], label: str) -> None:
+        self._run_helix_action(label, lambda tok, ch: self.helix.update_chat_settings(tok, ch, settings))
+
+    def _helix_announcement(self) -> None:
+        msg = self.mod_announce_entry.get().strip()
+        if not msg:
+            messagebox.showinfo("Falta mensaje", "Escribe el texto del anuncio primero.")
+            return
+        color = self.mod_announce_color.get() or "purple"
+        self.mod_announce_entry.delete(0, "end")
+        self._run_helix_action(
+            f"Anuncio ({color}): {msg[:35]}",
+            lambda tok, ch: self.helix.send_announcement(tok, ch, msg, color=color),
+        )
+
+    def _helix_shield_mode(self, active: bool) -> None:
+        label = "Activar Modo Escudo (anti-raid)" if active else "Desactivar Modo Escudo"
+        if active and not messagebox.askyesno("Modo Escudo", "¿Activar el Modo Escudo de emergencia en el canal?"):
+            return
+        self._run_helix_action(label, lambda tok, ch: self.helix.set_shield_mode(tok, ch, active))
 
     # ------------------------------------------------------------------
     # Auto-Sender & Bot Feedback
