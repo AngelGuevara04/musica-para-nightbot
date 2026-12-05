@@ -168,6 +168,30 @@
       border-radius: 10px; padding: 10px 12px; display: none;
       align-items: center; justify-content: space-between; gap: 8px;
     }
+    .update-bar {
+      background: linear-gradient(90deg, #14532D, #166534); border: 1px solid #22C55E;
+      border-radius: 10px; padding: 10px 12px; display: none; margin-bottom: 8px;
+      align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .stream-wrap {
+      background: #000; border-bottom: 1px solid var(--border);
+      display: none; position: relative; width: 100%; aspect-ratio: 16 / 9; flex-shrink: 0;
+    }
+    .stream-wrap iframe { width: 100%; height: 100%; border: 0; display: block; }
+    .stream-close {
+      position: absolute; top: 6px; right: 6px; z-index: 5;
+      background: rgba(14,14,20,0.82); color: #FFF; border: 1px solid var(--border);
+      padding: 4px 8px; border-radius: 7px; font-size: 11px; font-weight: 700;
+    }
+    .qr-modal {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.92); z-index: 60;
+      display: none; flex-direction: column; align-items: center; justify-content: center;
+      padding: 16px; gap: 12px;
+    }
+    .qr-modal video {
+      width: 100%; max-width: 340px; aspect-ratio: 1 / 1; object-fit: cover;
+      border-radius: 14px; border: 2px solid var(--purple); background: #000;
+    }
   </style>
 </head>
 <body>
@@ -177,16 +201,40 @@
   <div class="hdr-info">
     <div class="hdr-title">
       <span id="hdrChannel">Nightbot Móvil</span>
-      <span id="hdrModePill" class="pill purple">📱 Independiente</span>
+      <span id="hdrModePill" class="pill purple">📱 App</span>
       <span id="hdrLivePill" class="pill live" style="display:none;">🔴 0</span>
       <span id="hdrVolPill" class="pill" style="display:none;">🔊 --%</span>
     </div>
     <div class="hdr-sub" id="hdrStatus">Iniciando...</div>
   </div>
+  <button id="streamToggleBtn" class="btn-xs btn-purple" onclick="toggleStreamPlayer()" title="Ver stream en vivo">📺</button>
   <button class="btn-xs" onclick="refreshAll(true)" title="Actualizar">🔄</button>
 </header>
 
+<!-- Docked Live Twitch Stream Player (stays visible across all tabs!) -->
+<div id="streamWrap" class="stream-wrap">
+  <button class="stream-close" onclick="toggleStreamPlayer(false)">✕ Ocultar</button>
+  <div id="streamFrameHost" style="width:100%;height:100%;"></div>
+</div>
+
+<!-- Native Camera QR Scanner Overlay -->
+<div id="qrModal" class="qr-modal">
+  <div style="font-weight:700;font-size:16px;">📷 Escanea el QR de tu computadora</div>
+  <div class="muted" style="text-align:center;">Apunta al QR privado de credenciales en la pestaña 📱 Móvil de tu PC</div>
+  <video id="qrVideo" playsinline autoplay muted></video>
+  <div id="qrScanStatus" class="muted">Iniciando cámara...</div>
+  <button class="btn-red" onclick="closeQrScanner()">Cancelar</button>
+</div>
+
 <main>
+  <!-- Native APK Remote Update Banner -->
+  <div id="apkUpdateBar" class="update-bar">
+    <div>
+      <div id="apkUpdateTitle" style="font-weight:700;font-size:13px;">⬆ Nueva versión disponible</div>
+      <div id="apkUpdateSub" style="font-size:11px;color:#BBF7D0;">Descarga e instala directo desde GitHub</div>
+    </div>
+    <button class="btn-sm btn-green" id="apkUpdateBtn" onclick="startApkUpdate()">Actualizar</button>
+  </div>
   <div id="installBar" class="install-bar">
     <div>
       <div style="font-weight:700;font-size:13px;">📲 Instalar app en tu celular</div>
@@ -347,10 +395,11 @@
     </div>
 
     <div id="standaloneConfigCard" class="card">
-      <div class="card-hdr"><span>🔑 Credenciales y ajustes (en este celular)</span></div>
+      <div class="card-hdr"><span>🔑 Cargar configuración desde tu PC</span></div>
       <div class="muted" style="margin-bottom:8px;">
-        Escanea el <strong>QR de credenciales</strong> desde tu PC para copiar automáticamente tus tokens, Auto-DJ y "cada 2 canciones".
+        Toca el botón de abajo y apunta al <strong>QR de configuración</strong> en tu computadora para importar todo (tokens, canal, Auto-DJ y cada 2 canciones) en 1 segundo.
       </div>
+      <button class="btn-purple" style="width:100%;margin-bottom:10px;padding:12px;" onclick="openQrScanner()">📷 Escanear QR de mi computadora</button>
       <div style="display:flex;flex-direction:column;gap:7px;">
         <input id="cfgChannel" placeholder="Canal de Twitch (ej: prynz77mx)" />
         <input id="cfgUser" placeholder="Tu usuario de Twitch" />
@@ -372,7 +421,6 @@
           <span>🎧 Evitar versiones en vivo / conciertos</span>
           <input id="cfgAvoidLive" type="checkbox" />
         </div>
-        <input id="cfgPcUrl" placeholder="URL Wi-Fi de tu PC (opcional)" />
         <div class="grid2" style="margin-top:4px;">
           <button class="btn-purple" onclick="saveStandaloneConfig()">💾 Guardar y Conectar</button>
           <button class="btn-red" onclick="clearStandaloneConfig()">🗑 Borrar datos</button>
@@ -381,11 +429,13 @@
     </div>
 
     <div class="card">
-      <div class="card-hdr"><span>ℹ️ Info</span></div>
-      <div class="muted">
-        <strong>Música para Nightbot Móvil (v1.6.1)</strong><br />
-        • <strong>Modo Independiente (PC apagada):</strong> funciona completo con Auto-DJ, cada 2 canciones, búsqueda de estudio, preview 30s, cola local, Nightbot y Moderador.<br />
-        • Activa <strong>🔋 Pantalla</strong> en la pestaña Música para que Android no pause el Auto-DJ mientras tienes la app abierta.
+      <div class="card-hdr">
+        <span id="appVerTitle">ℹ️ Música para Nightbot (v1.7.0)</span>
+        <button id="checkApkUpdateBtn" class="btn-xs btn-purple" onclick="checkNativeUpdate(true)">🔄 Buscar actualizaciones</button>
+      </div>
+      <div id="apkUpdateStatus" class="muted">
+        • Se actualiza remotamente desde GitHub Releases.<br />
+        • Activa <strong>🔋 2do plano</strong> en Música para que Auto-DJ siga funcionando incluso con la pantalla apagada.
       </div>
     </div>
   </section>
@@ -492,8 +542,225 @@ function switchTab(name) {
   document.querySelector(`.nav-btn[data-tab="${name}"]`).classList.add("active");
 }
 
-/* ---------- Screen Wake Lock (keeps Android awake while app is open) ---------- */
+const IS_NATIVE_ANDROID = typeof window.AndroidApp !== "undefined";
+let streamVisible = false;
+let latestApkUrl = "";
+let qrStream = null;
+let qrScanTimer = null;
+
+/* ---------- Docked Live Twitch Stream Player ---------- */
+function toggleStreamPlayer(forceState) {
+  const next = typeof forceState === "boolean" ? forceState : !streamVisible;
+  const wrap = document.getElementById("streamWrap");
+  const host = document.getElementById("streamFrameHost");
+  const btn = document.getElementById("streamToggleBtn");
+  if (!next) {
+    streamVisible = false;
+    wrap.style.display = "none";
+    host.innerHTML = "";
+    btn.className = "btn-xs btn-purple";
+    btn.textContent = "📺";
+    return;
+  }
+  const ch = (IS_PC_MODE ? (state.pcState && state.pcState.channel) : state.cfg.ch) || "";
+  if (!ch) {
+    toast("Primero carga tu canal con el QR en ⚙️ Config");
+    return;
+  }
+  if (window.location.protocol !== "https:") {
+    toast("Twitch requiere HTTPS para incrustar video; abriendo Twitch...");
+    window.open(`https://www.twitch.tv/${encodeURIComponent(ch)}`, "_blank");
+    return;
+  }
+  const parentHost = window.location.hostname || "angelguevara04.github.io";
+  const src = `https://player.twitch.tv/?channel=${encodeURIComponent(ch)}&parent=${encodeURIComponent(parentHost)}&muted=false&autoplay=true`;
+  host.innerHTML = `<iframe src="${src}" allowfullscreen="true" allow="autoplay; fullscreen; picture-in-picture"></iframe>`;
+  wrap.style.display = "block";
+  streamVisible = true;
+  btn.className = "btn-xs btn-green";
+  btn.textContent = "📺 ON";
+}
+
+/* ---------- Built-in Camera QR Scanner (reads PC Config QR!) ---------- */
+async function openQrScanner() {
+  const modal = document.getElementById("qrModal");
+  const status = document.getElementById("qrScanStatus");
+  const video = document.getElementById("qrVideo");
+  modal.style.display = "flex";
+  status.textContent = "Abriendo cámara...";
+
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Cámara no disponible en este dispositivo.");
+    }
+    qrStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    video.srcObject = qrStream;
+    await video.play();
+
+    if ("BarcodeDetector" in window) {
+      const detector = new BarcodeDetector({ formats: ["qr_code"] });
+      status.textContent = "Apunta al QR de configuración en tu PC...";
+      qrScanTimer = setInterval(async () => {
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length) {
+            const raw = codes[0].rawValue || "";
+            if (applyScannedQrText(raw)) {
+              closeQrScanner();
+            }
+          }
+        } catch {}
+      }, 280);
+    } else {
+      status.textContent = "Tu Android no soporta escáner integrado; escanea el QR con tu cámara normal y abre con Nightbot Mod.";
+    }
+  } catch (err) {
+    status.textContent = "⚠️ " + err.message;
+  }
+}
+
+function closeQrScanner() {
+  if (qrScanTimer) { clearInterval(qrScanTimer); qrScanTimer = null; }
+  if (qrStream) {
+    qrStream.getTracks().forEach((t) => t.stop());
+    qrStream = null;
+  }
+  document.getElementById("qrVideo").srcObject = null;
+  document.getElementById("qrModal").style.display = "none";
+}
+
+function extractB64FromQr(raw) {
+  const text = String(raw || "").trim();
+  const hashIdx = text.indexOf("#setup=");
+  if (hashIdx >= 0) return text.slice(hashIdx + 7);
+  try {
+    const u = new URL(text);
+    const d = u.searchParams.get("d");
+    if (d) return d;
+  } catch {}
+  return "";
+}
+
+function applySetupBase64(b64) {
+  let clean = String(b64 || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+  while (clean.length % 4) clean += "=";
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const j = JSON.parse(new TextDecoder().decode(bytes));
+  state.cfg = {
+    ch: (j.ch || state.cfg.ch || "").trim().toLowerCase(),
+    u: (j.u || state.cfg.u || "").trim().toLowerCase(),
+    t: (j.t || state.cfg.t || "").replace(/^oauth:/i, "").trim(),
+    p: (j.p || state.cfg.p || "!songs request").trim(),
+    pc: (j.pc || state.cfg.pc || "").trim(),
+    adj: j.adj !== undefined ? Boolean(j.adj) : state.cfg.adj,
+    ar: j.ar !== undefined ? Boolean(j.ar) : state.cfg.ar,
+    arn: j.arn !== undefined ? Math.max(1, Number(j.arn)) : state.cfg.arn,
+    iv: j.iv !== undefined ? Math.max(15, Number(j.iv)) : state.cfg.iv,
+    md: j.md !== undefined ? Math.max(2, Number(j.md)) : state.cfg.md,
+    nl: j.nl !== undefined ? Boolean(j.nl) : state.cfg.nl,
+  };
+  saveConfigToStorage();
+  state.tokenInfo = null;
+  state.broadcasterId = "";
+  state.nbChannelId = "";
+  fillConfigForm();
+  renderAutomationBar();
+  connectStandalone();
+  switchTab("music");
+  toast("✅ ¡Configuración completa cargada de tu PC!");
+}
+
+function applyScannedQrText(raw) {
+  const b64 = extractB64FromQr(raw);
+  if (!b64) return false;
+  try {
+    applySetupBase64(b64);
+    return true;
+  } catch (e) {
+    toast("⚠️ QR no válido: " + e.message);
+    return false;
+  }
+}
+
+window.__importSetupFromNative = function (b64) {
+  try { applySetupBase64(b64); } catch (e) { toast("⚠️ Error leyendo QR: " + e.message); }
+};
+
+/* ---------- Native Android Remote GitHub Auto-Updater ---------- */
+function checkNativeUpdate(manual = false) {
+  if (!IS_NATIVE_ANDROID) {
+    if (manual) toast("En versión web se actualiza sola al recargar.");
+    return;
+  }
+  if (manual) {
+    document.getElementById("checkApkUpdateBtn").textContent = "Buscando...";
+    document.getElementById("apkUpdateStatus").textContent = "Consultando GitHub Releases...";
+  }
+  window._manualApkCheck = manual;
+  window.AndroidApp.checkForUpdate();
+}
+
+window.__onApkUpdateInfo = function (info) {
+  const btn = document.getElementById("checkApkUpdateBtn");
+  const st = document.getElementById("apkUpdateStatus");
+  const ver = info && info.current ? info.current : "1.7.0";
+  btn.textContent = `🔄 Buscar (v${ver})`;
+  if (!info || !info.ok) {
+    if (window._manualApkCheck) st.textContent = "⚠️ No se pudo verificar: " + (info ? info.error : "sin red");
+    return;
+  }
+  if (info.hasUpdate && info.apkUrl) {
+    latestApkUrl = info.apkUrl;
+    document.getElementById("apkUpdateTitle").textContent = `⬇ Actualización v${info.latest} disponible`;
+    document.getElementById("apkUpdateSub").textContent = "Toca para descargar e instalar desde GitHub";
+    document.getElementById("apkUpdateBar").style.display = "flex";
+    st.innerHTML = `<strong style="color:#86EFAC;">✨ Nueva versión v${esc(info.latest)} lista para instalar.</strong>`;
+  } else if (window._manualApkCheck) {
+    st.textContent = `✅ Ya tienes la última versión (v${ver}).`;
+    toast(`✅ Ya tienes la última versión (v${ver})`);
+  }
+};
+
+function startApkUpdate() {
+  if (!IS_NATIVE_ANDROID || !latestApkUrl) return;
+  document.getElementById("apkUpdateBtn").disabled = true;
+  document.getElementById("apkUpdateBtn").textContent = "Bajando...";
+  window.AndroidApp.downloadAndInstallUpdate(latestApkUrl);
+}
+
+window.__onApkUpdateProgress = function (pct, status) {
+  document.getElementById("apkUpdateSub").textContent = status;
+  document.getElementById("apkUpdateStatus").textContent = status;
+};
+
+window.__onApkUpdateError = function (msg) {
+  document.getElementById("apkUpdateBtn").disabled = false;
+  document.getElementById("apkUpdateBtn").textContent = "Actualizar";
+  document.getElementById("apkUpdateSub").textContent = msg;
+  toast("⚠️ " + msg);
+};
+
+window.__onApkUpdateDone = function () {
+  document.getElementById("apkUpdateBtn").disabled = false;
+  document.getElementById("apkUpdateBtn").textContent = "Instalar";
+};
+
+/* ---------- Background KeepAlive Service (Native Android) / Wake Lock (Web) ---------- */
 async function toggleWakeLock() {
+  if (IS_NATIVE_ANDROID) {
+    const active = window.AndroidApp.isKeepAliveActive();
+    const next = !active;
+    const label = state.cfg.ch ? `Auto-DJ y Mod activos en #${state.cfg.ch}` : "Auto-DJ y Moderador activos";
+    window.AndroidApp.setKeepAlive(next, label);
+    setTimeout(renderAutomationBar, 250);
+    toast(next ? "🔋 2do plano ACTIVO (sigue funcionando con pantalla apagada)" : "2do plano detenido");
+    return;
+  }
   if (state.wakeLock) {
     try { await state.wakeLock.release(); } catch {}
     state.wakeLock = null;
@@ -622,7 +889,6 @@ function fillConfigForm() {
   document.getElementById("cfgAutoDj").checked = Boolean(state.cfg.adj);
   document.getElementById("cfgAutoReco").checked = Boolean(state.cfg.ar);
   document.getElementById("cfgAvoidLive").checked = Boolean(state.cfg.nl);
-  document.getElementById("cfgPcUrl").value = state.cfg.pc;
 
   const exp = document.getElementById("modeExplainer");
   const row = document.getElementById("switchModeRow");
@@ -661,7 +927,7 @@ function saveStandaloneConfig() {
     ar: document.getElementById("cfgAutoReco").checked,
     arn: state.cfg.arn || 2,
     nl: document.getElementById("cfgAvoidLive").checked,
-    pc: document.getElementById("cfgPcUrl").value.trim(),
+    pc: state.cfg.pc || "",
   };
   saveConfigToStorage();
   state.tokenInfo = null;
@@ -1574,8 +1840,11 @@ function renderAutomationBar() {
     : (state.cfg.ar ? `● Cada ${n}: ${state.songsSinceReco}/${n}` : `○ Cada ${n}: OFF`);
   recBtn.className = "btn-sm mode-btn" + (state.cfg.ar ? " on" : "");
 
-  wakeBtn.textContent = state.wakeLock ? "🔋 Pantalla: ON" : "○ Pantalla";
-  wakeBtn.className = "btn-xs mode-btn" + (state.wakeLock ? " on" : "");
+  const keepOn = IS_NATIVE_ANDROID ? window.AndroidApp.isKeepAliveActive() : Boolean(state.wakeLock);
+  wakeBtn.textContent = IS_NATIVE_ANDROID
+    ? (keepOn ? "🔋 2do plano: ON" : "○ 2do plano")
+    : (keepOn ? "🔋 Pantalla: ON" : "○ Pantalla");
+  wakeBtn.className = "btn-xs mode-btn" + (keepOn ? " on" : "");
 }
 
 function renderVolume() {
@@ -1779,6 +2048,18 @@ if (IS_PC_MODE) {
   pollPcState();
   setInterval(pollPcState, 4000);
 } else {
+  if (IS_NATIVE_ANDROID) {
+    const ver = window.AndroidApp.getVersion();
+    document.getElementById("hdrModePill").textContent = `📱 App v${ver}`;
+    document.getElementById("hdrModePill").className = "pill ok";
+    document.getElementById("appVerTitle").textContent = `ℹ️ Música para Nightbot (v${ver})`;
+    document.getElementById("checkApkUpdateBtn").textContent = `🔄 Buscar (v${ver})`;
+    // Auto-start Foreground Service when Auto-DJ or Every-2-Songs is enabled
+    if (state.cfg.ch && (state.cfg.adj || state.cfg.ar)) {
+      window.AndroidApp.setKeepAlive(true, `Auto-DJ y Mod activos en #${state.cfg.ch}`);
+    }
+    setTimeout(() => checkNativeUpdate(false), 3500);
+  }
   connectStandalone();
   setInterval(tickStandaloneScheduler, 1000);
   setInterval(pollTwitchLiveAndModes, 30000);

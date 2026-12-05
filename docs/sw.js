@@ -1,4 +1,4 @@
-const CACHE_NAME = "nightbot-mod-v161";
+const CACHE_NAME = "nightbot-mod-v170";
 const SHELL_FILES = ["./", "./index.html", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", (event) => {

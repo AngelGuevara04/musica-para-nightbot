@@ -15,6 +15,7 @@ from typing import Any, Callable
 import segno
 
 MOBILE_PWA_URL = "https://angelguevara04.github.io/musica-para-nightbot/"
+ANDROID_APK_DOWNLOAD_URL = "https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest/download/MusicaParaNightbot.apk"
 DEFAULT_MOBILE_PORT = 8765
 
 

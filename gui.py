@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import datetime
+import os
 import random
 import re
+import subprocess
 import threading
 import time
 import webbrowser
@@ -23,6 +25,7 @@ from config import (
     save_stream_history,
 )
 from mobile_server import (
+    ANDROID_APK_DOWNLOAD_URL,
     MOBILE_PWA_URL,
     MobileBridgeServer,
     build_credentials_qr_url,
@@ -679,15 +682,27 @@ class SongRequesterApp(ctk.CTk):
 
         ctk.CTkButton(
             dash_top,
+            text="📺 Ver Stream",
+            width=90,
+            height=24,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=self._open_mini_stream_window,
+        ).grid(row=0, column=2, padx=(0, 5), sticky="e")
+
+        ctk.CTkButton(
+            dash_top,
             text="🔄 Todo",
-            width=66,
+            width=64,
             height=24,
             corner_radius=6,
             font=self.f_bold_11,
             fg_color=BTN_SECONDARY,
             hover_color=TWITCH_PURPLE,
             command=lambda: self._refresh_all_live_dashboard_async(announce=True),
-        ).grid(row=0, column=2, sticky="e")
+        ).grid(row=0, column=3, sticky="e")
 
         self.dash_title_lbl = ctk.CTkLabel(
             self.live_dash_card,
@@ -1224,7 +1239,7 @@ class SongRequesterApp(ctk.CTk):
         scroll.pack(fill="both", expand=True, padx=6, pady=6)
         scroll.grid_columnconfigure(0, weight=1)
 
-        # ---- Card 1: Public QR to Open / Install Android PWA ----
+        # ---- Card 1: Public QR to Download Android APK (.apk) for the first time ----
         app_card = ctk.CTkFrame(
             scroll,
             fg_color=APP_BG,
@@ -1232,29 +1247,29 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        app_card.grid(row=0, column=0, padx=6, pady=(2, 8), sticky="ew")
+        app_card.grid(row=0, column=0, padx=6, pady=(2, 10), sticky="ew")
         app_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
             app_card,
-            text="📲 1. Instalar App Móvil en tu Android (sin Play Store)",
+            text="📲 1. Descargar App Android (.apk) — solo la primera vez",
             font=self.f_bold_12,
             text_color=TWITCH_PURPLE,
             anchor="w",
         ).grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
 
         qr1_wrap = ctk.CTkFrame(app_card, fg_color="#FFFFFF", corner_radius=8)
-        qr1_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
-        self.qr_app_canvas = Canvas(qr1_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
+        qr1_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 12), pady=(4, 12), sticky="n")
+        self.qr_app_canvas = Canvas(qr1_wrap, width=180, height=180, bg="#FFFFFF", highlightthickness=0)
         self.qr_app_canvas.pack(padx=4, pady=4)
-        render_qr_to_canvas(self.qr_app_canvas, MOBILE_PWA_URL, size=164)
+        render_qr_to_canvas(self.qr_app_canvas, ANDROID_APK_DOWNLOAD_URL, size=180)
 
         ctk.CTkLabel(
             app_card,
             text=(
-                "Escanea este QR con la cámara de tu celular (es seguro mostrarlo).\n\n"
-                "• En Chrome toca 'Instalar' o menú ⋮ → 'Agregar a pantalla de inicio'.\n"
-                "• Funciona incluso si tu PC está apagada (4G/5G o Wi-Fi): chat, moderador, modos de chat, volumen y Nightbot."
+                "Escanea este QR con tu Android para descargar e instalar la app nativa (MusicaParaNightbot.apk).\n\n"
+                "• Se actualiza remotamente desde GitHub: solo la descargas una vez.\n"
+                "• Funciona con tu PC apagada (incluye 2do plano para Auto-DJ, cada 2 canciones, reproductor en vivo del stream, Nightbot y Moderador)."
             ),
             font=self.f_reg_11,
             text_color=TEXT_PRIMARY,
@@ -1267,27 +1282,27 @@ class SongRequesterApp(ctk.CTk):
         app_btns.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
         ctk.CTkButton(
             app_btns,
-            text="📋 Copiar enlace",
+            text="📋 Copiar link .apk",
             height=28,
             corner_radius=7,
             font=self.f_bold_11,
             fg_color=BTN_SECONDARY,
             hover_color=TWITCH_PURPLE,
-            command=lambda: self._copy_text_with_toast(MOBILE_PWA_URL, "Enlace móvil copiado"),
+            command=lambda: self._copy_text_with_toast(ANDROID_APK_DOWNLOAD_URL, "Enlace APK copiado"),
         ).pack(side="left", padx=(0, 6))
         ctk.CTkButton(
             app_btns,
-            text="🌐 Abrir",
+            text="⬇ Abrir",
             height=28,
             width=76,
             corner_radius=7,
             font=self.f_reg_11,
             fg_color=ITEM_BG,
             hover_color=BTN_SECONDARY_HOVER,
-            command=lambda: webbrowser.open(MOBILE_PWA_URL),
+            command=lambda: webbrowser.open(ANDROID_APK_DOWNLOAD_URL),
         ).pack(side="left")
 
-        # ---- Card 2: Private QR to Transfer Twitch Credentials / Tokens ----
+        # ---- Card 2: Private QR to Transfer ALL PC Configuration & Tokens ----
         cred_card = ctk.CTkFrame(
             scroll,
             fg_color="#1D1418",
@@ -1295,19 +1310,19 @@ class SongRequesterApp(ctk.CTk):
             border_color="#5C2230",
             corner_radius=10,
         )
-        cred_card.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        cred_card.grid(row=1, column=0, padx=6, pady=(0, 10), sticky="ew")
         cred_card.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
             cred_card,
-            text="🔑 2. Pasar tus credenciales y tokens al celular (QR PRIVADO)",
+            text="🔑 2. Cargar TODA tu configuración de esta PC al celular (QR PRIVADO)",
             font=self.f_bold_12,
             text_color="#FCA5A5",
             anchor="w",
         ).grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
 
-        self.qr_creds_wrap = ctk.CTkFrame(cred_card, fg_color="#12121A", corner_radius=8, width=172, height=172)
-        self.qr_creds_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
+        self.qr_creds_wrap = ctk.CTkFrame(cred_card, fg_color="#12121A", corner_radius=8, width=188, height=188)
+        self.qr_creds_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 12), pady=(4, 12), sticky="n")
         self.qr_creds_wrap.grid_propagate(False)
         self.qr_creds_hidden_lbl = ctk.CTkLabel(
             self.qr_creds_wrap,
@@ -1317,13 +1332,14 @@ class SongRequesterApp(ctk.CTk):
             justify="center",
         )
         self.qr_creds_hidden_lbl.place(relx=0.5, rely=0.5, anchor="center")
-        self.qr_creds_canvas = Canvas(self.qr_creds_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
+        self.qr_creds_canvas = Canvas(self.qr_creds_wrap, width=180, height=180, bg="#FFFFFF", highlightthickness=0)
 
         ctk.CTkLabel(
             cred_card,
             text=(
-                "⚠️ Contiene tu token OAuth de Twitch, usuario y canal. Nunca lo muestres en directo.\n\n"
-                "Al escanearlo, tu celular importa todo en 1 segundo sin escribir nada (los datos no pasan por ningún servidor; se quedan solo en tu teléfono).\n"
+                "⚠️ Contiene tu token OAuth de Twitch, canal, usuario, Auto-DJ, cada 2 canciones y tiempos. Nunca lo muestres en stream.\n\n"
+                "1. Abre la app en tu Android → ⚙️ Config → toca '📷 Escanear QR de mi computadora' (o escanéalo con tu cámara).\n"
+                "2. Todo se importa en 1 segundo sin escribir nada y queda guardado solo en tu celular.\n"
                 "Se oculta automáticamente a los 60s."
             ),
             font=self.f_reg_11,
@@ -1335,8 +1351,8 @@ class SongRequesterApp(ctk.CTk):
 
         self.toggle_creds_qr_btn = ctk.CTkButton(
             cred_card,
-            text="👁️ Mostrar QR de credenciales",
-            height=30,
+            text="👁️ Mostrar QR de configuración",
+            height=32,
             corner_radius=7,
             font=self.f_bold_11,
             fg_color="#991B1B",
@@ -1344,81 +1360,6 @@ class SongRequesterApp(ctk.CTk):
             command=self._toggle_creds_qr,
         )
         self.toggle_creds_qr_btn.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
-
-        # ---- Card 3: Local Wi-Fi Remote Control (PC YouTube Search + Queue + Auto-DJ) ----
-        wifi_card = ctk.CTkFrame(
-            scroll,
-            fg_color=APP_BG,
-            border_width=1,
-            border_color=CARD_BORDER,
-            corner_radius=10,
-        )
-        wifi_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
-        wifi_card.grid_columnconfigure(1, weight=1)
-
-        wifi_hdr = ctk.CTkFrame(wifi_card, fg_color="transparent")
-        wifi_hdr.grid(row=0, column=0, columnspan=2, padx=12, pady=(10, 4), sticky="ew")
-        wifi_hdr.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            wifi_hdr,
-            text="🖥️ 3. Control Remoto Wi-Fi en esta PC (YouTube + Cola + Auto-DJ)",
-            font=self.f_bold_12,
-            text_color=SUCCESS_GREEN,
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w")
-
-        self.wifi_toggle_btn = ctk.CTkButton(
-            wifi_hdr,
-            text="○ Servidor Wi-Fi: OFF",
-            width=155,
-            height=26,
-            corner_radius=7,
-            font=self.f_bold_11,
-            fg_color=ITEM_BG,
-            hover_color=BTN_SECONDARY_HOVER,
-            text_color=TEXT_MUTED,
-            command=self._toggle_mobile_wifi_server,
-        )
-        self.wifi_toggle_btn.grid(row=0, column=1, sticky="e")
-
-        self.qr_wifi_wrap = ctk.CTkFrame(wifi_card, fg_color="#12121A", corner_radius=8, width=172, height=172)
-        self.qr_wifi_wrap.grid(row=1, column=0, rowspan=2, padx=(12, 10), pady=(4, 12), sticky="n")
-        self.qr_wifi_wrap.grid_propagate(False)
-        self.qr_wifi_placeholder = ctk.CTkLabel(
-            self.qr_wifi_wrap,
-            text="📶 Enciende el\nServidor Wi-Fi\npara generar\nel QR local",
-            font=self.f_reg_11,
-            text_color=TEXT_MUTED,
-            justify="center",
-        )
-        self.qr_wifi_placeholder.place(relx=0.5, rely=0.5, anchor="center")
-        self.qr_wifi_canvas = Canvas(self.qr_wifi_wrap, width=164, height=164, bg="#FFFFFF", highlightthickness=0)
-
-        self.wifi_info_lbl = ctk.CTkLabel(
-            wifi_card,
-            text=(
-                "Enciende el servidor Wi-Fi cuando estés en casa con tu PC prendida.\n\n"
-                "• Conecta tu Android al mismo Wi-Fi y escanea este QR.\n"
-                "• Tendrás búsqueda de YouTube, recomendaciones del stream, tu cola local y Auto-DJ directo desde el celular.\n"
-                "• Si Windows pide permiso de red privada, dale 'Permitir'."
-            ),
-            font=self.f_reg_11,
-            text_color=TEXT_PRIMARY,
-            justify="left",
-            anchor="w",
-            wraplength=310,
-        )
-        self.wifi_info_lbl.grid(row=1, column=1, padx=(0, 12), pady=(4, 6), sticky="nw")
-
-        self.wifi_url_lbl = ctk.CTkLabel(
-            wifi_card,
-            text="Servidor apagado",
-            font=self.f_tiny,
-            text_color=TEXT_MUTED,
-            anchor="w",
-        )
-        self.wifi_url_lbl.grid(row=2, column=1, padx=(0, 12), pady=(0, 12), sticky="sw")
 
     def _build_config_tab(self) -> None:
         scroll = ctk.CTkScrollableFrame(self.tab_config, fg_color="transparent")
@@ -5441,6 +5382,32 @@ class SongRequesterApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Mobile PWA QR & Local Wi-Fi Bridge
     # ------------------------------------------------------------------
+    def _open_mini_stream_window(self) -> None:
+        ch = self.config_data.normalized_channel()
+        if not ch:
+            messagebox.showinfo("Sin canal", "Configura primero el canal de Twitch en ⚙️ Configuración.")
+            return
+        player_url = f"https://player.twitch.tv/?channel={ch}&parent=twitch.tv&muted=false"
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(os.environ.get("ProgramFiles(x86)", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ]
+        for exe in candidates:
+            if exe.exists():
+                try:
+                    subprocess.Popen(
+                        [str(exe), f"--app={player_url}", "--window-size=480,300"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    self.log(f"📺 Mini Stream abierto para #{ch}.")
+                    return
+                except Exception:
+                    pass
+        webbrowser.open(f"https://www.twitch.tv/{ch}")
+
     def _copy_text_with_toast(self, text: str, label: str) -> None:
         self.clipboard_clear()
         self.clipboard_append(text)
@@ -5475,7 +5442,7 @@ class SongRequesterApp(ctk.CTk):
         self.qr_creds_hidden_lbl.place_forget()
         self.qr_creds_wrap.configure(fg_color="#FFFFFF")
         self.qr_creds_canvas.pack(padx=4, pady=4)
-        render_qr_to_canvas(self.qr_creds_canvas, qr_url, size=164)
+        render_qr_to_canvas(self.qr_creds_canvas, qr_url, size=180)
         self._creds_qr_visible = True
         self.toggle_creds_qr_btn.configure(
             text="🙈 Ocultar QR ahora",
@@ -5502,7 +5469,7 @@ class SongRequesterApp(ctk.CTk):
         self.qr_creds_wrap.configure(fg_color="#12121A")
         self.qr_creds_hidden_lbl.place(relx=0.5, rely=0.5, anchor="center")
         self.toggle_creds_qr_btn.configure(
-            text="👁️ Mostrar QR de credenciales",
+            text="👁️ Mostrar QR de configuración",
             fg_color="#991B1B",
             hover_color="#B91C1C",
         )
