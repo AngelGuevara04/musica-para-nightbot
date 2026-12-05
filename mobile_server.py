@@ -50,13 +50,19 @@ def build_credentials_qr_url(
     oauth_token: str,
     command_prefix: str = "!songs request",
     pc_url: str = "",
+    auto_dj: bool = False,
+    auto_recommend_enabled: bool = True,
+    auto_recommend_every_n: int = 2,
+    interval_seconds: int = 180,
+    max_song_duration_minutes: int = 8,
+    avoid_live_versions: bool = True,
 ) -> str:
-    """Encode Twitch credentials into a client-side #setup URL fragment.
+    """Encode Twitch credentials + PC automation settings into a client-side #setup URL fragment.
 
     URL fragments (#...) are NEVER sent to GitHub Pages servers; the phone browser
     reads them locally, saves them in localStorage, and strips them from the URL.
     """
-    payload: dict[str, str] = {}
+    payload: dict[str, Any] = {}
     if channel.strip():
         payload["ch"] = channel.strip().lstrip("#").lower()
     if username.strip():
@@ -70,6 +76,14 @@ def build_credentials_qr_url(
         payload["p"] = command_prefix.strip()
     if pc_url.strip():
         payload["pc"] = pc_url.strip()
+
+    # Sync PC automation preferences directly to the phone
+    payload["adj"] = 1 if auto_dj else 0
+    payload["ar"] = 1 if auto_recommend_enabled else 0
+    payload["arn"] = max(1, int(auto_recommend_every_n))
+    payload["iv"] = max(15, int(interval_seconds))
+    payload["md"] = max(2, int(max_song_duration_minutes))
+    payload["nl"] = 1 if avoid_live_versions else 0
 
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")

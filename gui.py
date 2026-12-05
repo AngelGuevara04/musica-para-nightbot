@@ -5465,6 +5465,12 @@ class SongRequesterApp(ctk.CTk):
             oauth_token=self.config_data.oauth_token,
             command_prefix=self.config_data.command_prefix,
             pc_url=pc_url,
+            auto_dj=self.config_data.auto_dj,
+            auto_recommend_enabled=self.config_data.auto_recommend_enabled,
+            auto_recommend_every_n=self.config_data.auto_recommend_every_n,
+            interval_seconds=self.config_data.interval_seconds,
+            max_song_duration_minutes=self.config_data.max_song_duration_minutes,
+            avoid_live_versions=self.config_data.avoid_live_versions,
         )
         self.qr_creds_hidden_lbl.place_forget()
         self.qr_creds_wrap.configure(fg_color="#FFFFFF")
