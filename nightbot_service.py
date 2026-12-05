@@ -299,6 +299,21 @@ class NightbotService:
             form_data={"q": query_or_url.strip()},
         )
 
+    def fetch_settings_volume(self, access_token: str) -> int | None:
+        """Read current Nightbot song request volume (0-100) using Owner OAuth token."""
+        if not access_token.strip():
+            return None
+        data = self._request_json(
+            f"{NIGHTBOT_API_BASE}/song_requests",
+            method="GET",
+            headers={"Authorization": f"Bearer {access_token.strip()}"},
+        )
+        settings = data.get("settings") or {}
+        vol = settings.get("volume")
+        if isinstance(vol, (int, float)):
+            return max(0, min(100, int(round(vol))))
+        return None
+
     def queue_action(self, action: str, access_token: str, item_id: str = "") -> dict:
         """Execute official Nightbot queue playback/moderation actions via API (play/pause/skip/promote/delete)."""
         if not access_token.strip():

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import random
+import re
 import threading
 import time
 import webbrowser
@@ -162,6 +163,10 @@ class SongRequesterApp(ctk.CTk):
         self._last_counted_nb_video_id: str = ""
         self._pending_periodic_reco: bool = False
         self._busy_periodic_reco: bool = False
+        self._nb_volume: int | None = None
+        self._live_status_data: dict[str, object] = {}
+        self._last_live_status_poll: float = 0.0
+        self._live_status_fetching: bool = False
 
         self._build_ui()
         self._load_config_into_form()
@@ -259,6 +264,18 @@ class SongRequesterApp(ctk.CTk):
             pady=2,
         )
         self.channel_pill.pack(side="left", padx=(8, 0))
+
+        self.live_header_pill = ctk.CTkLabel(
+            brand_box,
+            text="",
+            font=self.f_bold_11,
+            fg_color="#3B1117",
+            text_color="#FCA5A5",
+            corner_radius=8,
+            padx=8,
+            pady=2,
+        )
+        self.live_header_pill.pack_forget()
 
         self.mod_pill = ctk.CTkLabel(
             brand_box,
@@ -612,6 +629,74 @@ class SongRequesterApp(ctk.CTk):
             command=self._show_token_help,
         ).pack(side="left")
 
+        # ---- Card 0.5: Live Stream Dashboard (Live Status, Viewers, Uptime, Title, Game & Nightbot Volume) ----
+        self.live_dash_card = ctk.CTkFrame(
+            scroll,
+            fg_color="#121A26",
+            border_width=1,
+            border_color="#253852",
+            corner_radius=10,
+        )
+        self.live_dash_card.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        self.live_dash_card.grid_columnconfigure(0, weight=1)
+
+        dash_top = ctk.CTkFrame(self.live_dash_card, fg_color="transparent")
+        dash_top.grid(row=0, column=0, padx=10, pady=(8, 4), sticky="ew")
+        dash_top.grid_columnconfigure(0, weight=1)
+
+        self.dash_live_lbl = ctk.CTkLabel(
+            dash_top,
+            text="⚫ Estado del stream: consultando...",
+            font=self.f_bold_12,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.dash_live_lbl.grid(row=0, column=0, sticky="w")
+
+        self.dash_vol_badge = ctk.CTkLabel(
+            dash_top,
+            text="🔊 Vol: --%",
+            font=self.f_bold_11,
+            fg_color=ITEM_BG,
+            text_color=TEXT_MUTED,
+            corner_radius=7,
+            padx=8,
+            pady=2,
+        )
+        self.dash_vol_badge.grid(row=0, column=1, padx=(6, 6), sticky="e")
+
+        ctk.CTkButton(
+            dash_top,
+            text="🔄 Todo",
+            width=66,
+            height=24,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._refresh_all_live_dashboard_async(announce=True),
+        ).grid(row=0, column=2, sticky="e")
+
+        self.dash_title_lbl = ctk.CTkLabel(
+            self.live_dash_card,
+            text="📝 Título: —",
+            font=self.f_reg_11,
+            text_color=TEXT_PRIMARY,
+            anchor="w",
+            justify="left",
+            wraplength=500,
+        )
+        self.dash_title_lbl.grid(row=1, column=0, padx=10, pady=(0, 2), sticky="ew")
+
+        self.dash_game_lbl = ctk.CTkLabel(
+            self.live_dash_card,
+            text="🎮 Juego / Categoría: —",
+            font=self.f_reg_11,
+            text_color=TEXT_MUTED,
+            anchor="w",
+        )
+        self.dash_game_lbl.grid(row=2, column=0, padx=10, pady=(0, 8), sticky="ew")
+
         # ---- Card 1: User Moderation (Timeout, Ban, Unban, Permit) ----
         user_card = ctk.CTkFrame(
             scroll,
@@ -620,7 +705,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        user_card.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        user_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
         user_card.grid_columnconfigure(0, weight=1)
         user_card.grid_columnconfigure(1, weight=1)
 
@@ -726,7 +811,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        chat_card.grid(row=2, column=0, padx=6, pady=(0, 8), sticky="ew")
+        chat_card.grid(row=3, column=0, padx=6, pady=(0, 8), sticky="ew")
         chat_card.grid_columnconfigure(0, weight=1)
 
         chat_hdr = ctk.CTkFrame(chat_card, fg_color="transparent")
@@ -912,7 +997,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        nb_card.grid(row=3, column=0, padx=6, pady=(0, 8), sticky="ew")
+        nb_card.grid(row=4, column=0, padx=6, pady=(0, 8), sticky="ew")
         nb_card.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -1080,7 +1165,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=10,
         )
-        live_card.grid(row=4, column=0, padx=6, pady=(0, 8), sticky="ew")
+        live_card.grid(row=5, column=0, padx=6, pady=(0, 8), sticky="ew")
         live_card.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -1895,6 +1980,18 @@ class SongRequesterApp(ctk.CTk):
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
+        self.mod_vol_badge = ctk.CTkLabel(
+            hdr,
+            text="🔊 --%",
+            font=self.f_bold_11,
+            fg_color=ITEM_BG,
+            text_color=TEXT_MUTED,
+            corner_radius=6,
+            padx=7,
+            pady=1,
+        )
+        self.mod_vol_badge.grid(row=0, column=1, padx=(4, 6), sticky="e")
+
         self.mod_collapse_btn = ctk.CTkButton(
             hdr,
             text="▼ Ocultar",
@@ -1906,7 +2003,7 @@ class SongRequesterApp(ctk.CTk):
             hover_color=BTN_SECONDARY_HOVER,
             command=self._toggle_mod_card_collapse,
         )
-        self.mod_collapse_btn.grid(row=0, column=1, sticky="e")
+        self.mod_collapse_btn.grid(row=0, column=2, sticky="e")
 
         self.mod_body = ctk.CTkFrame(self.mod_card, fg_color="transparent")
         self.mod_body.grid(row=1, column=0, padx=10, pady=(0, 8), sticky="ew")
@@ -1989,18 +2086,26 @@ class SongRequesterApp(ctk.CTk):
         ctk.CTkButton(
             vol_row,
             text="Aplicar",
-            width=60,
+            width=58,
             height=24,
             corner_radius=6,
             font=self.f_bold_11,
             fg_color=BTN_SECONDARY,
             hover_color=TWITCH_PURPLE,
-            command=lambda: self._send_mod_command(
-                "volume",
-                arg=str(int(round(self.mod_vol_slider.get()))),
-                label=f"Cambiar volumen a {int(round(self.mod_vol_slider.get()))}%",
-            ),
-        ).grid(row=0, column=3, padx=(4, 6), pady=4)
+            command=self._apply_mod_volume_from_slider,
+        ).grid(row=0, column=3, padx=(4, 3), pady=4)
+
+        ctk.CTkButton(
+            vol_row,
+            text="🔄",
+            width=28,
+            height=24,
+            corner_radius=6,
+            font=self.f_reg_11,
+            fg_color=ITEM_BG,
+            hover_color=TWITCH_PURPLE,
+            command=self._query_nightbot_volume,
+        ).grid(row=0, column=4, padx=(0, 6), pady=4)
 
         # Row 2: Quick chat info commands
         info_row = ctk.CTkFrame(self.mod_body, fg_color="transparent")
@@ -2721,7 +2826,8 @@ class SongRequesterApp(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_tab_changed(self) -> None:
-        if self.tabs.get() == "✨ Recomendaciones":
+        current_tab = self.tabs.get()
+        if current_tab == "✨ Recomendaciones":
             self._update_reco_vibe_banner()
             seeds = self._get_stream_seed_songs(max_seeds=3)
             sig = tuple(s.video_id for s in seeds)
@@ -2732,6 +2838,9 @@ class SongRequesterApp(ctk.CTk):
                 and not self._reco_fetching
             ):
                 self._recommend_from_stream_history(silent_if_empty=True)
+        elif current_tab == "🛡️ Moderador":
+            if (time.time() - self._last_live_status_poll) >= 15.0:
+                self._refresh_all_live_dashboard_async(announce=False)
 
     def _remember_stream_song(self, song: SongItem | None, is_human: bool = True) -> bool:
         """Record a song seen/sent in the stream so recommendations follow the stream's vibe."""
@@ -3808,12 +3917,149 @@ class SongRequesterApp(ctk.CTk):
 
         # Track recent non-bot human chatters for 1-click user moderation
         low = sender.lower()
+        if low == "nightbot":
+            vol = self._parse_nightbot_volume_text(text)
+            if vol is not None:
+                self._set_nightbot_volume_ui(vol)
+
         bots = {b.lower() for b in self.config_data.bot_usernames}
         if low and low not in bots and low != self.config_data.normalized_username():
             if low in self._recent_chatters:
                 self._recent_chatters.remove(low)
             self._recent_chatters.appendleft(low)
             self._refresh_recent_chatters()
+
+    @staticmethod
+    def _parse_nightbot_volume_text(text: str) -> int | None:
+        """Extract Nightbot's reported volume (0-100) from its chat responses."""
+        m = re.search(
+            r"(?:current\s+volume\s+is|volume\s+(?:has\s+been\s+set\s+to|is\s+now|set\s+to|is|:)|"
+            r"volumen\s+(?:actual\s+es|cambiado\s+a|es|:))\s*(\d{1,3})\s*%?",
+            text,
+            re.IGNORECASE,
+        )
+        if not m:
+            return None
+        val = int(m.group(1))
+        return max(0, min(100, val))
+
+    def _set_nightbot_volume_ui(self, vol: int) -> None:
+        clamped = max(0, min(100, int(vol)))
+        self._nb_volume = clamped
+        if hasattr(self, "mod_vol_slider"):
+            self.mod_vol_slider.set(clamped)
+        if hasattr(self, "mod_vol_lbl"):
+            self.mod_vol_lbl.configure(text=f"{clamped}%")
+        if hasattr(self, "mod_vol_badge"):
+            self.mod_vol_badge.configure(
+                text=f"🔊 {clamped}%",
+                fg_color="#12281D",
+                text_color=SUCCESS_GREEN,
+            )
+        if hasattr(self, "dash_vol_badge"):
+            self.dash_vol_badge.configure(
+                text=f"🔊 Vol: {clamped}%",
+                fg_color="#12281D",
+                text_color=SUCCESS_GREEN,
+            )
+
+    def _apply_mod_volume_from_slider(self) -> None:
+        vol = int(round(self.mod_vol_slider.get()))
+        self._send_mod_command("volume", arg=str(vol), label=f"Cambiar volumen a {vol}%")
+        self._set_nightbot_volume_ui(vol)
+
+    def _query_nightbot_volume(self) -> None:
+        if self.config_data.owner_mode and self._has_nightbot_session():
+            self._refresh_owner_nightbot_volume_async()
+            return
+        self._send_mod_command("volume", arg="", label="Consultar volumen actual de Nightbot")
+
+    def _refresh_owner_nightbot_volume_async(self) -> None:
+        if not (self.config_data.owner_mode and self._has_nightbot_session()):
+            return
+        token = self.config_data.nightbot_access_token
+
+        def worker() -> None:
+            try:
+                vol = self.nightbot.fetch_settings_volume(token)
+                if vol is not None:
+                    self.after(0, self._set_nightbot_volume_ui, vol)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _refresh_live_status_async(self, announce: bool = False) -> None:
+        token = self.config_data.oauth_token.strip()
+        channel = self.config_data.normalized_channel()
+        if not token or not channel or self._live_status_fetching:
+            return
+        self._live_status_fetching = True
+        self._last_live_status_poll = time.time()
+
+        def worker() -> None:
+            try:
+                data = self.helix.get_channel_live_status(token, channel)
+                self.after(0, self._apply_live_status, data, announce)
+            except Exception:
+                pass
+            finally:
+                self.after(0, lambda: setattr(self, "_live_status_fetching", False))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_live_status(self, data: dict[str, object], announce: bool = False) -> None:
+        self._live_status_data = data
+        is_live = bool(data.get("is_live"))
+        viewers = int(data.get("viewer_count") or 0)
+        title = str(data.get("title") or "").strip()
+        game = str(data.get("game_name") or "").strip()
+        started_raw = str(data.get("started_at") or "").strip()
+
+        uptime_txt = ""
+        if is_live and started_raw:
+            try:
+                dt = datetime.datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+                secs = max(0, int((datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()))
+                hrs, rem = divmod(secs, 3600)
+                mins = rem // 60
+                uptime_txt = f" • {hrs}h {mins:02d}m" if hrs else f" • {mins}m"
+            except Exception:
+                uptime_txt = ""
+
+        if is_live:
+            self.dash_live_lbl.configure(
+                text=f"🔴 EN VIVO • 👁️ {viewers}{uptime_txt}",
+                text_color="#FCA5A5",
+            )
+            self.live_dash_card.configure(fg_color="#231218", border_color="#7F1D1D")
+            self.live_header_pill.configure(
+                text=f"🔴 {viewers}",
+                fg_color="#3B1117",
+                text_color="#FCA5A5",
+            )
+            self.live_header_pill.pack(side="left", padx=(6, 0))
+        else:
+            self.dash_live_lbl.configure(
+                text="⚫ Stream offline",
+                text_color=TEXT_MUTED,
+            )
+            self.live_dash_card.configure(fg_color="#121A26", border_color="#253852")
+            self.live_header_pill.pack_forget()
+
+        self.dash_title_lbl.configure(text=f"📝 Título: {title or '—'}")
+        self.dash_game_lbl.configure(text=f"🎮 Juego / Categoría: {game or '—'}")
+        if announce:
+            st = f"EN VIVO ({viewers} espectadores)" if is_live else "Offline"
+            self.log(f"📺 Estado del stream actualizado: {st} • {game or 'Sin categoría'}")
+
+    def _refresh_all_live_dashboard_async(self, announce: bool = False) -> None:
+        self._refresh_live_status_async(announce=announce)
+        self._refresh_chat_modes_async(announce=False)
+        if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+            self._refresh_nightbot_async(force=announce)
+        if self.config_data.owner_mode and self._has_nightbot_session():
+            self._refresh_owner_nightbot_volume_async()
 
     def _refresh_recent_chatters(self) -> None:
         for w in self.recent_chatters_frame.winfo_children():
@@ -3891,6 +4137,7 @@ class SongRequesterApp(ctk.CTk):
             self.log(f"🛡️ Permisos Twitch validados ({info.login}): {len(granted)}/{len(mod_scopes)} permisos Mod.")
         if self.config_data.normalized_channel():
             self._refresh_chat_modes_async(announce=False)
+            self._refresh_live_status_async(announce=False)
 
     def _render_chat_mode_buttons(self) -> None:
         st = self._chat_mode_state
@@ -4083,6 +4330,10 @@ class SongRequesterApp(ctk.CTk):
 
         if clear_entry is not None:
             clear_entry.delete(0, "end")
+
+        low_cmd = cmd.strip().lower()
+        if low_cmd in ("!title", "!game"):
+            self.after(2500, lambda: self._refresh_live_status_async(announce=False))
 
     def _mod_permit_user(self) -> None:
         target = self.mod_target_entry.get().strip().lstrip("@")
@@ -4893,6 +5144,19 @@ class SongRequesterApp(ctk.CTk):
                     )
                     if not self._nightbot_fetching and (now - self._last_nightbot_poll >= poll_every):
                         self._refresh_nightbot_async()
+
+            # Auto-refresh live Twitch stream status + chat modes every 30s while visible
+            if (
+                self.config_data.oauth_token.strip()
+                and self.config_data.normalized_channel()
+                and self.state() != "iconic"
+                and not self._live_status_fetching
+                and (now - self._last_live_status_poll >= 30.0)
+            ):
+                self._refresh_live_status_async(announce=False)
+                self._refresh_chat_modes_async(announce=False)
+                if self.config_data.owner_mode and self._has_nightbot_session():
+                    self._refresh_owner_nightbot_volume_async()
 
             # Dispatch pending periodic recommendation (every N songs) as soon as ready
             if (

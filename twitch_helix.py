@@ -273,3 +273,54 @@ class TwitchHelixClient:
             params={"broadcaster_id": broadcaster_id, "moderator_id": info.user_id},
             json_body={"is_active": bool(is_active)},
         )
+
+    def get_channel_live_status(self, oauth_token: str, channel_login: str) -> dict[str, object]:
+        """Fetch live status, viewer count, uptime start, title, and game for a channel."""
+        broadcaster_id = self.resolve_user_id(oauth_token, channel_login)
+        title = ""
+        game_name = ""
+        is_live = False
+        viewer_count = 0
+        started_at = ""
+
+        try:
+            ch_data = self._helix(
+                oauth_token,
+                "/channels",
+                method="GET",
+                params={"broadcaster_id": broadcaster_id},
+            )
+            ch_items = ch_data.get("data") or []
+            if ch_items:
+                title = str(ch_items[0].get("title") or "").strip()
+                game_name = str(ch_items[0].get("game_name") or "").strip()
+        except Exception:
+            pass
+
+        try:
+            st_data = self._helix(
+                oauth_token,
+                "/streams",
+                method="GET",
+                params={"user_id": broadcaster_id},
+            )
+            st_items = st_data.get("data") or []
+            if st_items:
+                st = st_items[0]
+                is_live = str(st.get("type") or "").lower() == "live"
+                viewer_count = int(st.get("viewer_count") or 0)
+                started_at = str(st.get("started_at") or "").strip()
+                if st.get("title"):
+                    title = str(st.get("title") or "").strip()
+                if st.get("game_name"):
+                    game_name = str(st.get("game_name") or "").strip()
+        except Exception:
+            pass
+
+        return {
+            "is_live": is_live,
+            "viewer_count": viewer_count,
+            "started_at": started_at,
+            "title": title,
+            "game_name": game_name,
+        }
