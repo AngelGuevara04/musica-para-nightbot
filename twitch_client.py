@@ -79,16 +79,19 @@ class TwitchIRCClient:
         on_log: Callable[[str], None] | None = None,
         on_status: Callable[[bool, str], None] | None = None,
         on_bot_feedback: Callable[[str, str], None] | None = None,
+        on_mod_status: Callable[[bool], None] | None = None,
     ) -> None:
         self.on_log = on_log or (lambda msg: None)
         self.on_status = on_status or (lambda connected, text: None)
         self.on_bot_feedback = on_bot_feedback or (lambda kind, text: None)
+        self.on_mod_status = on_mod_status or (lambda is_mod: None)
 
         self._sock: ssl.SSLSocket | None = None
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._send_lock = threading.Lock()
         self._connected = False
+        self._detected_mod = False
 
         self.channel = ""
         self.username = ""
@@ -173,6 +176,7 @@ class TwitchIRCClient:
         self._stop_event.set()
         was_connected = self._connected
         self._connected = False
+        self._detected_mod = False
         sock = self._sock
         self._sock = None
         if sock is not None:
@@ -239,11 +243,37 @@ class TwitchIRCClient:
             self.on_log("Twitch solicitó reconexión. Reconecta desde la app si deja de enviar.")
             return
 
+        if " USERSTATE #" in line:
+            self._inspect_userstate(line)
+            return
+
         msg = self._parse_privmsg(line)
         if msg is None:
             return
 
         self._inspect_bot_reply(msg)
+
+    def _inspect_userstate(self, line: str) -> None:
+        """Detect moderator/broadcaster privileges from Twitch IRCv3 USERSTATE tags."""
+        if not line.startswith("@"):
+            return
+        tag_part = line.split(" ", 1)[0][1:]
+        tags: dict[str, str] = {}
+        for kv in tag_part.split(";"):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                tags[k] = v
+
+        badges = tags.get("badges", "")
+        is_mod = (
+            tags.get("mod") == "1"
+            or "moderator/" in badges
+            or "broadcaster/" in badges
+            or tags.get("user-type") in ("mod", "global_mod", "admin", "staff")
+        )
+        if is_mod != self._detected_mod:
+            self._detected_mod = is_mod
+            self.on_mod_status(is_mod)
 
     @staticmethod
     def _parse_privmsg(line: str) -> ChatMessage | None:

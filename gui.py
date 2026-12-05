@@ -98,7 +98,9 @@ class SongRequesterApp(ctk.CTk):
             on_log=lambda msg: self.after(0, self.log, msg),
             on_status=lambda connected, text: self.after(0, self._update_connection_ui, connected, text),
             on_bot_feedback=lambda kind, text: self.after(0, self._handle_bot_feedback, kind, text),
+            on_mod_status=lambda is_mod: self.after(0, self._on_irc_mod_detected, is_mod),
         )
+        self._irc_is_mod: bool = False
 
         self.queue: list[SongItem] = [
             SongItem.from_dict(item) for item in load_queue_backup() if item.get("url")
@@ -131,6 +133,7 @@ class SongRequesterApp(ctk.CTk):
         self._build_ui()
         self._load_config_into_form()
         self._update_channel_pill()
+        self._sync_mod_ui()
         self._refresh_queue_ui(force=True)
         self._sync_header_status()
 
@@ -222,6 +225,17 @@ class SongRequesterApp(ctk.CTk):
         )
         self.channel_pill.pack(side="left", padx=(8, 0))
 
+        self.mod_pill = ctk.CTkLabel(
+            brand_box,
+            text="🛡️ MOD",
+            font=self.f_tiny,
+            fg_color="#12281D",
+            text_color=SUCCESS_GREEN,
+            corner_radius=6,
+            padx=7,
+            pady=2,
+        )
+
         # Hidden update banner button (shown automatically when a GitHub Release is available)
         self.update_btn = ctk.CTkButton(
             header,
@@ -296,15 +310,17 @@ class SongRequesterApp(ctk.CTk):
         self._build_config_tab()
         self._build_preview_bar(left_panel)
 
-        # Right panel: Unified Queue + Auto Controls + Collapsible Log
+        # Right panel: Unified Queue + Moderator Bar + Auto Controls + Collapsible Log
         self.right_panel = ctk.CTkFrame(self, fg_color="transparent")
         self.right_panel.grid(row=1, column=1, padx=(7, 14), pady=12, sticky="nsew")
         self.right_panel.grid_columnconfigure(0, weight=1)
         self.right_panel.grid_rowconfigure(0, weight=1)
         self.right_panel.grid_rowconfigure(1, weight=0)
         self.right_panel.grid_rowconfigure(2, weight=0)
+        self.right_panel.grid_rowconfigure(3, weight=0)
 
         self._build_queue_panel(self.right_panel)
+        self._build_mod_panel(self.right_panel)
         self._build_controls_panel(self.right_panel)
         self._build_log_panel(self.right_panel)
 
@@ -873,6 +889,14 @@ class SongRequesterApp(ctk.CTk):
         )
         self.cfg_auto_start.pack(anchor="w", padx=12, pady=6)
 
+        self.cfg_mod_mode = ctk.CTkSwitch(
+            opts_card,
+            text="🛡️ Modo Moderador (Play, Pausa, Saltar, Volumen, Guardar, Subir #1 y Borrar de Nightbot)",
+            font=self.f_reg_12,
+            progress_color=SUCCESS_GREEN,
+        )
+        self.cfg_mod_mode.pack(anchor="w", padx=12, pady=6)
+
         self.cfg_dry_run = ctk.CTkSwitch(
             opts_card,
             text="🧪 Modo simulación (probar tiempos y cola sin enviar canciones reales)",
@@ -1203,6 +1227,175 @@ class SongRequesterApp(ctk.CTk):
         self.queue_scroll.grid(row=2, column=0, padx=10, pady=(0, 10), sticky="nsew")
         self.queue_scroll.grid_columnconfigure(0, weight=1)
 
+    def _build_mod_panel(self, parent: ctk.CTkFrame) -> None:
+        self._mod_collapsed = False
+        self.mod_card = ctk.CTkFrame(
+            parent,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color="#1F4D36",
+            corner_radius=12,
+        )
+        self.mod_card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.mod_card.grid_columnconfigure(0, weight=1)
+
+        # Header row with collapse toggle
+        hdr = ctk.CTkFrame(self.mod_card, fg_color="transparent")
+        hdr.grid(row=0, column=0, padx=10, pady=(7, 4), sticky="ew")
+        hdr.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            hdr,
+            text="🛡️ Controles de Moderador (Nightbot)",
+            font=self.f_bold_11,
+            text_color=SUCCESS_GREEN,
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.mod_collapse_btn = ctk.CTkButton(
+            hdr,
+            text="▼ Ocultar",
+            width=74,
+            height=22,
+            corner_radius=6,
+            font=self.f_tiny,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=self._toggle_mod_card_collapse,
+        )
+        self.mod_collapse_btn.grid(row=0, column=1, sticky="e")
+
+        self.mod_body = ctk.CTkFrame(self.mod_card, fg_color="transparent")
+        self.mod_body.grid(row=1, column=0, padx=10, pady=(0, 8), sticky="ew")
+        self.mod_body.grid_columnconfigure(0, weight=1)
+
+        # Row 0: Playback actions (Play, Pause, Skip, Save to Playlist)
+        pb_row = ctk.CTkFrame(self.mod_body, fg_color="transparent")
+        pb_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        for c in range(4):
+            pb_row.grid_columnconfigure(c, weight=1)
+
+        ctk.CTkButton(
+            pb_row,
+            text="▶ Play",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#1E6B47",
+            hover_color="#228B5A",
+            command=lambda: self._send_mod_command("play", label="Reanudar reproductor"),
+        ).grid(row=0, column=0, padx=(0, 3), sticky="ew")
+
+        ctk.CTkButton(
+            pb_row,
+            text="⏸ Pausa",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=BTN_SECONDARY_HOVER,
+            command=lambda: self._send_mod_command("pause", label="Pausar reproductor"),
+        ).grid(row=0, column=1, padx=3, sticky="ew")
+
+        ctk.CTkButton(
+            pb_row,
+            text="⏭ Saltar",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#8A4B08",
+            hover_color="#B45309",
+            command=lambda: self._send_mod_command("skip", label="Saltar canción actual"),
+        ).grid(row=0, column=2, padx=3, sticky="ew")
+
+        ctk.CTkButton(
+            pb_row,
+            text="💾 Guardar",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color=TWITCH_PURPLE,
+            hover_color=TWITCH_PURPLE_HOVER,
+            command=lambda: self._send_mod_command("save", label="Guardar canción en playlist"),
+        ).grid(row=0, column=3, padx=(3, 0), sticky="ew")
+
+        # Row 1: Nightbot Volume control (!songs volume 0-100)
+        vol_row = ctk.CTkFrame(self.mod_body, fg_color=APP_BG, corner_radius=7)
+        vol_row.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        vol_row.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(vol_row, text="🔊 Vol:", font=self.f_reg_11, text_color=TEXT_MUTED).grid(
+            row=0, column=0, padx=(8, 4), pady=5
+        )
+
+        self.mod_vol_slider = ctk.CTkSlider(
+            vol_row,
+            from_=0,
+            to=100,
+            number_of_steps=20,
+            height=14,
+            progress_color=SUCCESS_GREEN,
+            command=lambda v: self.mod_vol_lbl.configure(text=f"{int(round(float(v)))}%"),
+        )
+        self.mod_vol_slider.set(50)
+        self.mod_vol_slider.grid(row=0, column=1, padx=4, pady=5, sticky="ew")
+
+        self.mod_vol_lbl = ctk.CTkLabel(vol_row, text="50%", width=34, font=self.f_bold_11, text_color=TEXT_PRIMARY)
+        self.mod_vol_lbl.grid(row=0, column=2, padx=2, pady=5)
+
+        ctk.CTkButton(
+            vol_row,
+            text="Aplicar",
+            width=60,
+            height=24,
+            corner_radius=6,
+            font=self.f_bold_11,
+            fg_color=BTN_SECONDARY,
+            hover_color=TWITCH_PURPLE,
+            command=lambda: self._send_mod_command(
+                "volume",
+                arg=str(int(round(self.mod_vol_slider.get()))),
+                label=f"Cambiar volumen a {int(round(self.mod_vol_slider.get()))}%",
+            ),
+        ).grid(row=0, column=3, padx=(4, 6), pady=4)
+
+        # Row 2: Quick chat info commands
+        info_row = ctk.CTkFrame(self.mod_body, fg_color="transparent")
+        info_row.grid(row=2, column=0, sticky="ew")
+        for c in range(4):
+            info_row.grid_columnconfigure(c, weight=1)
+
+        for col, (txt, subcmd, desc) in enumerate(
+            [
+                ("🎵 Actual", "current", "Mostrar canción actual"),
+                ("⏭ Siguiente", "next", "Mostrar siguiente canción"),
+                ("📋 Lista", "list", "Enviar link de cola"),
+                ("📂 Playlist", "playlist", "Enviar link de playlist"),
+            ]
+        ):
+            ctk.CTkButton(
+                info_row,
+                text=txt,
+                height=24,
+                corner_radius=6,
+                font=self.f_reg_11,
+                fg_color=ITEM_BG,
+                hover_color=BTN_SECONDARY_HOVER,
+                command=lambda sc=subcmd, d=desc: self._send_mod_command(sc, label=d),
+            ).grid(row=0, column=col, padx=(0 if col == 0 else 2, 0 if col == 3 else 2), sticky="ew")
+
+        # Hidden until Moderator / Owner mode is enabled
+        self.mod_card.grid_remove()
+
+    def _toggle_mod_card_collapse(self) -> None:
+        self._mod_collapsed = not self._mod_collapsed
+        if self._mod_collapsed:
+            self.mod_body.grid_remove()
+            self.mod_collapse_btn.configure(text="▲ Abrir")
+        else:
+            self.mod_body.grid()
+            self.mod_collapse_btn.configure(text="▼ Ocultar")
+
     def _build_controls_panel(self, parent: ctk.CTkFrame) -> None:
         card = ctk.CTkFrame(
             parent,
@@ -1211,7 +1404,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=12,
         )
-        card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        card.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         card.grid_columnconfigure(0, weight=1)
         card.grid_columnconfigure(1, weight=1)
 
@@ -1260,7 +1453,7 @@ class SongRequesterApp(ctk.CTk):
             border_color=CARD_BORDER,
             corner_radius=12,
         )
-        self.log_card.grid(row=2, column=0, sticky="ew")
+        self.log_card.grid(row=3, column=0, sticky="ew")
         self.log_card.grid_columnconfigure(0, weight=1)
         self.log_card.grid_rowconfigure(1, weight=1)
 
@@ -1315,13 +1508,13 @@ class SongRequesterApp(ctk.CTk):
             self.log_box.grid_remove()
             self.log_card.grid_configure(sticky="ew")
             self.right_panel.grid_rowconfigure(0, weight=1)
-            self.right_panel.grid_rowconfigure(2, weight=0)
+            self.right_panel.grid_rowconfigure(3, weight=0)
             self.log_toggle_btn.configure(text="▲ Mostrar")
         else:
             self.log_box.grid()
             self.log_card.grid_configure(sticky="nsew")
             self.right_panel.grid_rowconfigure(0, weight=3)
-            self.right_panel.grid_rowconfigure(2, weight=2)
+            self.right_panel.grid_rowconfigure(3, weight=2)
             self.log_toggle_btn.configure(text="▼ Minimizar")
             self.log_box.see("end")
 
@@ -1398,6 +1591,7 @@ class SongRequesterApp(ctk.CTk):
         is_owner = value == self._mode_owner_label
         self.config_data.owner_mode = is_owner
         self._apply_mode_visibility()
+        self._sync_mod_ui()
         self._sync_header_status()
 
     def _apply_mode_visibility(self) -> None:
@@ -1577,6 +1771,11 @@ class SongRequesterApp(ctk.CTk):
             if self.config_data.auto_start
             else self.cfg_auto_start.deselect
         )()
+        (
+            self.cfg_mod_mode.select
+            if self.config_data.moderator_mode
+            else self.cfg_mod_mode.deselect
+        )()
         self._apply_mode_visibility()
 
     def _save_config_from_form(self) -> None:
@@ -1607,10 +1806,12 @@ class SongRequesterApp(ctk.CTk):
         self.config_data.avoid_live_versions = bool(self.cfg_avoid_live.get())
         self.config_data.auto_connect = bool(self.cfg_auto_connect.get())
         self.config_data.auto_start = bool(self.cfg_auto_start.get())
+        self.config_data.moderator_mode = bool(self.cfg_mod_mode.get())
 
         save_config(self.config_data)
         self._update_channel_pill()
         self._apply_mode_visibility()
+        self._sync_mod_ui()
         self._sync_header_status()
         self.log("Configuración guardada.")
         self._refresh_queue_ui(force=True)
@@ -2247,6 +2448,7 @@ class SongRequesterApp(ctk.CTk):
             tuple((s.video_id, s.is_auto_dj) for s in self.queue),
             bool(self.config_data.auto_dj),
             bool(self.config_data.sync_nightbot_queue),
+            self._is_mod_enabled(),
         )
         total_upcoming = len(nb_upcoming) + len(self.queue)
         self.queue_title_lbl.configure(
@@ -2303,8 +2505,34 @@ class SongRequesterApp(ctk.CTk):
                 justify="left",
             ).grid(row=0, column=1, padx=2, pady=6, sticky="ew")
 
+            cur_btns = ctk.CTkFrame(now_card, fg_color="transparent")
+            cur_btns.grid(row=0, column=2, padx=(2, 6), pady=4)
+
+            if self._is_mod_enabled():
+                ctk.CTkButton(
+                    cur_btns,
+                    text="⏭",
+                    width=26,
+                    height=24,
+                    corner_radius=6,
+                    fg_color="transparent",
+                    hover_color="#B45309",
+                    command=lambda: self._send_mod_command("skip", label="Saltar canción actual"),
+                ).pack(side="left", padx=1)
+
+                ctk.CTkButton(
+                    cur_btns,
+                    text="💾",
+                    width=26,
+                    height=24,
+                    corner_radius=6,
+                    fg_color="transparent",
+                    hover_color=TWITCH_PURPLE,
+                    command=lambda: self._send_mod_command("save", label="Guardar canción en playlist"),
+                ).pack(side="left", padx=1)
+
             ctk.CTkButton(
-                now_card,
+                cur_btns,
                 text="✨",
                 width=26,
                 height=24,
@@ -2312,7 +2540,7 @@ class SongRequesterApp(ctk.CTk):
                 fg_color="transparent",
                 hover_color=TWITCH_PURPLE,
                 command=lambda t=nb_current: self._fetch_similar_to_song(t.to_song_item()),
-            ).grid(row=0, column=2, padx=(2, 6), pady=4)
+            ).pack(side="left", padx=1)
 
         # 2. UPPER SECTION: Already scheduled in the stream's Nightbot queue
         if nb is not None:
@@ -2363,8 +2591,46 @@ class SongRequesterApp(ctk.CTk):
                         justify="left",
                     ).grid(row=0, column=1, padx=4, pady=5, sticky="ew")
 
+                    s_btns = ctk.CTkFrame(s_item, fg_color="transparent")
+                    s_btns.grid(row=0, column=2, padx=(2, 6), pady=4)
+
+                    if self._is_mod_enabled():
+                        pos_num = s_idx + 1
+                        if pos_num > 1:
+                            ctk.CTkButton(
+                                s_btns,
+                                text="⬆",
+                                width=24,
+                                height=24,
+                                corner_radius=6,
+                                fg_color="transparent",
+                                hover_color="#1E6B47",
+                                command=lambda p=pos_num, t=track: self._send_mod_command(
+                                    "promote",
+                                    arg=str(p),
+                                    item_id=t.item_id,
+                                    label=f"Subir #{p} ({t.title[:28]}) al #1",
+                                ),
+                            ).pack(side="left", padx=1)
+
+                        ctk.CTkButton(
+                            s_btns,
+                            text="🗑",
+                            width=24,
+                            height=24,
+                            corner_radius=6,
+                            fg_color="transparent",
+                            hover_color=DANGER_RED,
+                            command=lambda p=pos_num, t=track: self._send_mod_command(
+                                "delete",
+                                arg=str(p),
+                                item_id=t.item_id,
+                                label=f"Quitar #{p} ({t.title[:28]}) de Nightbot",
+                            ),
+                        ).pack(side="left", padx=1)
+
                     ctk.CTkButton(
-                        s_item,
+                        s_btns,
                         text="✨",
                         width=26,
                         height=24,
@@ -2372,7 +2638,7 @@ class SongRequesterApp(ctk.CTk):
                         fg_color="transparent",
                         hover_color=TWITCH_PURPLE,
                         command=lambda t=track: self._fetch_similar_to_song(t.to_song_item()),
-                    ).grid(row=0, column=2, padx=(2, 6), pady=4)
+                    ).pack(side="left", padx=1)
 
             # Subtle divider between stream queue and user pending queue
             ctk.CTkFrame(self.queue_scroll, fg_color=CARD_BORDER, height=1).grid(
@@ -2505,6 +2771,123 @@ class SongRequesterApp(ctk.CTk):
                 hover_color=DANGER_RED,
                 command=lambda i=idx: self._remove_from_queue(i),
             ).pack(side="left", padx=1)
+
+    # ------------------------------------------------------------------
+    # Moderator Controls (Nightbot !songs mod commands + Owner API actions)
+    # ------------------------------------------------------------------
+    def _is_mod_enabled(self) -> bool:
+        return bool(self._irc_is_mod or self.config_data.moderator_mode or self.config_data.owner_mode)
+
+    def _on_irc_mod_detected(self, is_mod: bool) -> None:
+        self._irc_is_mod = is_mod
+        if is_mod:
+            if not self.config_data.moderator_mode:
+                self.config_data.moderator_mode = True
+                self.cfg_mod_mode.select()
+                save_config(self.config_data)
+            self.log(f"🛡️ Permisos de Moderador detectados en #{self.irc.channel}. Controles desbloqueados.")
+        self._sync_mod_ui()
+
+    def _sync_mod_ui(self) -> None:
+        enabled = self._is_mod_enabled()
+        if enabled:
+            self.mod_pill.pack(side="left", padx=(6, 0))
+            self.mod_card.grid()
+        else:
+            self.mod_pill.pack_forget()
+            self.mod_card.grid_remove()
+        self._refresh_queue_ui()
+
+    def _nightbot_base_command(self) -> str:
+        prefix = (self.config_data.command_prefix or "!songs request").strip()
+        first_word = prefix.split()[0] if prefix else "!songs"
+        if first_word.lower() in ("!songs", "!song", "!sr", "!songrequest"):
+            return "!songs" if first_word.lower() in ("!sr", "!songrequest") else first_word
+        return "!songs"
+
+    def _send_mod_command(
+        self,
+        action: str,
+        arg: str = "",
+        item_id: str = "",
+        label: str = "",
+    ) -> None:
+        if not self._can_send():
+            messagebox.showwarning("Sin conexión", self._not_connected_message())
+            return
+
+        # In Owner Mode with Nightbot API, run queue playback/edit actions silently without chat
+        api_supported = action in ("play", "pause", "skip") or (
+            action in ("promote", "delete") and bool(item_id)
+        )
+        if self.config_data.owner_mode and api_supported:
+            if self.config_data.dry_run and not self._has_nightbot_session():
+                self.log(f"[SIMULACIÓN MOD SIN CHAT] {label or action}")
+                return
+            self._run_nightbot_mod_api(action, item_id, label or action)
+            return
+
+        base = self._nightbot_base_command()
+        cmd = f"{base} {action} {arg}".strip() if arg else f"{base} {action}"
+
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self.log(f"[SIMULACIÓN MOD] Enviaría: {cmd}  ({label or action})")
+        elif self.irc.is_connected:
+            try:
+                self.irc.send_chat_message(cmd)
+                self.log(f"🛡️ Mod enviado: {cmd}  ({label or action})")
+            except Exception as exc:
+                self.log(f"⚠️ Error enviando comando mod '{cmd}': {exc}")
+                return
+        else:
+            messagebox.showwarning(
+                "Solo disponible por chat",
+                f"El comando '{cmd}' requiere estar conectado al chat de Twitch.",
+            )
+            return
+
+        if action in ("play", "pause", "skip", "promote", "delete"):
+            if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+                self.after(1800, lambda: self._refresh_nightbot_async(force=True))
+
+    def _run_nightbot_mod_api(self, action: str, item_id: str, label: str) -> None:
+        cfg = self.config_data
+        token = cfg.nightbot_access_token
+        refresh_tok = cfg.nightbot_refresh_token
+        client_id = cfg.nightbot_client_id
+        client_secret = cfg.nightbot_client_secret
+        expires_at = cfg.nightbot_token_expires_at
+
+        def worker() -> None:
+            nonlocal token
+            try:
+                if (
+                    expires_at > 0
+                    and time.time() >= expires_at
+                    and refresh_tok
+                    and client_id
+                    and client_secret
+                ):
+                    bundle = self.nightbot.refresh_access_token(client_id, client_secret, refresh_tok)
+                    token = bundle.access_token
+                    self.after(0, self._store_refreshed_nightbot_token, bundle)
+                try:
+                    self.nightbot.queue_action(action, token, item_id=item_id)
+                except NightbotAPIError as api_err:
+                    if api_err.status_code == 401 and refresh_tok and client_id and client_secret:
+                        bundle = self.nightbot.refresh_access_token(client_id, client_secret, refresh_tok)
+                        token = bundle.access_token
+                        self.after(0, self._store_refreshed_nightbot_token, bundle)
+                        self.nightbot.queue_action(action, token, item_id=item_id)
+                    else:
+                        raise
+                self.after(0, self.log, f"🔇🛡️ [Nightbot Directo] {label}")
+                if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+                    self.after(1000, lambda: self._refresh_nightbot_async(force=True))
+            except Exception as exc:
+                self.after(0, self.log, f"⚠️ Error en acción Nightbot ({action}): {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # ------------------------------------------------------------------
     # Auto-Sender & Bot Feedback

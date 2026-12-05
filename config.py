@@ -43,6 +43,7 @@ class AppConfig:
     avoid_live_versions: bool = True
     auto_connect: bool = False
     auto_start: bool = False
+    moderator_mode: bool = False
     owner_mode: bool = False
     nightbot_client_id: str = ""
     nightbot_client_secret: str = ""

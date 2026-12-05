@@ -19,7 +19,7 @@ NIGHTBOT_TOKEN_URL = "https://api.nightbot.tv/oauth2/token"
 NIGHTBOT_REDIRECT_PORT = 18765
 NIGHTBOT_REDIRECT_URI = f"http://localhost:{NIGHTBOT_REDIRECT_PORT}/callback"
 NIGHTBOT_SCOPE = "song_requests_queue"
-USER_AGENT = "MusicaParaNightbot/1.2.2"
+USER_AGENT = "MusicaParaNightbot/1.3.0"
 
 
 @dataclass
@@ -32,6 +32,7 @@ class NightbotTrack:
     provider: str
     url: str
     started_at: float | None = None
+    item_id: str = ""
 
     def formatted_duration(self) -> str:
         if not self.duration or self.duration <= 0:
@@ -118,6 +119,7 @@ def _parse_nightbot_entry(entry: dict | None) -> NightbotTrack | None:
         url = f"https://youtu.be/{provider_id}"
 
     started_at = _parse_iso_timestamp(entry.get("updatedAt") or entry.get("createdAt"))
+    item_id = str(entry.get("_id") or "").strip()
 
     return NightbotTrack(
         video_id=provider_id,
@@ -128,6 +130,7 @@ def _parse_nightbot_entry(entry: dict | None) -> NightbotTrack | None:
         provider=provider,
         url=url,
         started_at=started_at,
+        item_id=item_id,
     )
 
 
@@ -295,6 +298,31 @@ class NightbotService:
             headers={"Authorization": f"Bearer {access_token.strip()}"},
             form_data={"q": query_or_url.strip()},
         )
+
+    def queue_action(self, action: str, access_token: str, item_id: str = "") -> dict:
+        """Execute official Nightbot queue playback/moderation actions via API (play/pause/skip/promote/delete)."""
+        if not access_token.strip():
+            raise ValueError("No hay sesión iniciada en Nightbot.")
+        headers = {"Authorization": f"Bearer {access_token.strip()}"}
+        if action in ("play", "pause", "skip"):
+            return self._request_json(
+                f"{NIGHTBOT_API_BASE}/song_requests/queue/{action}",
+                method="POST",
+                headers=headers,
+            )
+        if action == "promote" and item_id:
+            return self._request_json(
+                f"{NIGHTBOT_API_BASE}/song_requests/queue/{urllib.parse.quote(item_id)}/promote",
+                method="POST",
+                headers=headers,
+            )
+        if action == "delete" and item_id:
+            return self._request_json(
+                f"{NIGHTBOT_API_BASE}/song_requests/queue/{urllib.parse.quote(item_id)}",
+                method="DELETE",
+                headers=headers,
+            )
+        raise ValueError(f"Acción de Nightbot no soportada: {action}")
 
     def run_oauth_login(
         self,
