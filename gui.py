@@ -158,12 +158,17 @@ class SongRequesterApp(ctk.CTk):
         self._auto_dj_token: int = 0
         self._last_auto_dj_attempt: float = 0.0
         self._retry_requeued_for_ts: float = 0.0
+        self._songs_since_last_reco: int = 0
+        self._last_counted_nb_video_id: str = ""
+        self._pending_periodic_reco: bool = False
+        self._busy_periodic_reco: bool = False
 
         self._build_ui()
         self._load_config_into_form()
         self._update_channel_pill()
         self._sync_mod_ui()
         self._update_reco_vibe_banner()
+        self._update_every_n_btn()
         self._refresh_queue_ui(force=True)
         self._sync_header_status()
 
@@ -1487,6 +1492,14 @@ class SongRequesterApp(ctk.CTk):
         )
         self.cfg_auto_dj.pack(anchor="w", padx=12, pady=(10, 6))
 
+        self.cfg_auto_reco = ctk.CTkSwitch(
+            opts_card,
+            text="✨ Enviar 1 recomendación automáticamente cada 2 canciones del stream",
+            font=self.f_reg_12,
+            progress_color=SUCCESS_GREEN,
+        )
+        self.cfg_auto_reco.pack(anchor="w", padx=12, pady=6)
+
         self.cfg_sync_nightbot = ctk.CTkSwitch(
             opts_card,
             text="📻 Ver y sincronizar la cola de Nightbot del stream (Auto-DJ solo actúa si llega a 0)",
@@ -2072,7 +2085,20 @@ class SongRequesterApp(ctk.CTk):
             hover_color=BTN_SECONDARY_HOVER,
             command=self._send_next_now,
         )
-        self.send_now_btn.grid(row=1, column=1, padx=(5, 10), pady=(0, 10), sticky="ew")
+        self.send_now_btn.grid(row=1, column=1, padx=(5, 10), pady=(0, 8), sticky="ew")
+
+        self.every_n_btn = ctk.CTkButton(
+            card,
+            text="● Auto-reco cada 2 canciones: 0/2",
+            height=28,
+            corner_radius=7,
+            font=self.f_bold_11,
+            fg_color="#16A34A",
+            hover_color="#15803D",
+            text_color="#FFFFFF",
+            command=self._toggle_auto_recommend,
+        )
+        self.every_n_btn.grid(row=2, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="ew")
 
     def _build_log_panel(self, parent: ctk.CTkFrame) -> None:
         self._log_collapsed = True
@@ -2222,6 +2248,7 @@ class SongRequesterApp(ctk.CTk):
         self.config_data.owner_mode = is_owner
         self._apply_mode_visibility()
         self._sync_mod_ui()
+        self._update_every_n_btn()
         self._sync_header_status()
 
     def _apply_mode_visibility(self) -> None:
@@ -2382,6 +2409,11 @@ class SongRequesterApp(ctk.CTk):
         (self.cfg_dry_run.select if self.config_data.dry_run else self.cfg_dry_run.deselect)()
         (self.cfg_auto_dj.select if self.config_data.auto_dj else self.cfg_auto_dj.deselect)()
         (
+            self.cfg_auto_reco.select
+            if self.config_data.auto_recommend_enabled
+            else self.cfg_auto_reco.deselect
+        )()
+        (
             self.cfg_sync_nightbot.select
             if self.config_data.sync_nightbot_queue
             else self.cfg_sync_nightbot.deselect
@@ -2432,6 +2464,7 @@ class SongRequesterApp(ctk.CTk):
         self.config_data.max_song_duration_minutes = max_dur
         self.config_data.dry_run = bool(self.cfg_dry_run.get())
         self.config_data.auto_dj = bool(self.cfg_auto_dj.get())
+        self.config_data.auto_recommend_enabled = bool(self.cfg_auto_reco.get())
         self.config_data.sync_nightbot_queue = bool(self.cfg_sync_nightbot.get())
         self.config_data.avoid_live_versions = bool(self.cfg_avoid_live.get())
         self.config_data.auto_connect = bool(self.cfg_auto_connect.get())
@@ -2443,6 +2476,7 @@ class SongRequesterApp(ctk.CTk):
         self._update_channel_pill()
         self._apply_mode_visibility()
         self._sync_mod_ui()
+        self._update_every_n_btn()
         self._sync_header_status()
         self.log("Configuración guardada.")
         self._refresh_queue_ui(force=True)
@@ -3107,14 +3141,15 @@ class SongRequesterApp(ctk.CTk):
 
         # Record real songs being played/requested in the stream so recommendations stay aligned
         seen_new_human = False
+        cur_is_human = False
         if state.current_song is not None and state.current_song.provider == "youtube":
             cur = state.current_song
             self._record_history(cur.video_id)
-            is_human = (
+            cur_is_human = (
                 cur.video_id not in self._auto_dj_sent_ids
                 and cur.requester.strip().lower() != "autodj"
             )
-            if self._remember_stream_song(cur.to_song_item(), is_human=is_human) and is_human:
+            if self._remember_stream_song(cur.to_song_item(), is_human=cur_is_human) and cur_is_human:
                 seen_new_human = True
 
         for tr in state.upcoming:
@@ -3127,6 +3162,14 @@ class SongRequesterApp(ctk.CTk):
                     seen_new_human = True
 
         self._update_reco_vibe_banner()
+
+        # Count real songs played on Nightbot to send 1 recommendation every N songs
+        if state.current_song is not None and state.current_song.video_id:
+            self._count_stream_song_played(
+                state.current_song.video_id,
+                is_human=cur_is_human,
+                requests_enabled=state.requests_enabled,
+            )
 
         ts = datetime.datetime.fromtimestamp(state.fetched_at).strftime("%H:%M:%S")
         if state.requests_enabled:
@@ -4275,6 +4318,8 @@ class SongRequesterApp(ctk.CTk):
             if song.is_auto_dj:
                 self._auto_dj_sent_ids.add(song.video_id)
                 self._remember_stream_song(song, is_human=False)
+                self._songs_since_last_reco = 0
+                self._pending_periodic_reco = False
             else:
                 self._remember_stream_song(song, is_human=True)
             if self.config_data.dry_run and not self._has_nightbot_session():
@@ -4282,12 +4327,14 @@ class SongRequesterApp(ctk.CTk):
                 self.last_sent_song = song
                 self.last_sent_time = time.time()
                 self._record_history(song.video_id)
+                self._after_local_song_dispatched(song)
                 return
 
             self.last_sent_song = song
             self.last_sent_time = time.time()
             self._record_history(song.video_id)
             self._dispatch_via_nightbot_api(song)
+            self._after_local_song_dispatched(song)
             return
 
         prefix = (self.config_data.command_prefix or "!songs request").strip()
@@ -4312,10 +4359,215 @@ class SongRequesterApp(ctk.CTk):
         if song.is_auto_dj:
             self._auto_dj_sent_ids.add(song.video_id)
             self._remember_stream_song(song, is_human=False)
+            self._songs_since_last_reco = 0
+            self._pending_periodic_reco = False
         else:
             self._remember_stream_song(song, is_human=True)
+        self._after_local_song_dispatched(song)
         if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
             self.after(3500, lambda: self._refresh_nightbot_async(force=True))
+
+    def _toggle_auto_recommend(self) -> None:
+        self.config_data.auto_recommend_enabled = not self.config_data.auto_recommend_enabled
+        if self.config_data.auto_recommend_enabled:
+            self.cfg_auto_reco.select()
+        else:
+            self.cfg_auto_reco.deselect()
+            self._pending_periodic_reco = False
+        save_config(self.config_data)
+        self._update_every_n_btn()
+        n = max(1, int(self.config_data.auto_recommend_every_n))
+        if self.config_data.auto_recommend_enabled:
+            self.log(f"✨ Auto-recomendación activada: enviará 1 canción cada {n} canciones del stream.")
+        else:
+            self.log("✨ Auto-recomendación periódica desactivada.")
+
+    def _update_every_n_btn(self) -> None:
+        if not hasattr(self, "every_n_btn"):
+            return
+        n = max(1, int(self.config_data.auto_recommend_every_n))
+        enabled = bool(self.config_data.auto_recommend_enabled)
+        if not enabled:
+            self.every_n_btn.configure(
+                text=f"○ Auto-reco cada {n} canciones: OFF",
+                fg_color=ITEM_BG,
+                hover_color=BTN_SECONDARY_HOVER,
+                text_color=TEXT_MUTED,
+            )
+        elif self._busy_periodic_reco:
+            self.every_n_btn.configure(
+                text=f"⏳ Auto-reco cada {n}: enviando recomendación...",
+                fg_color="#B45309",
+                hover_color="#D97706",
+                text_color="#FFFFFF",
+            )
+        elif self._pending_periodic_reco:
+            self.every_n_btn.configure(
+                text=f"● Auto-reco cada {n}: lista para enviar ({n}/{n})",
+                fg_color="#16A34A",
+                hover_color="#15803D",
+                text_color="#FFFFFF",
+            )
+        else:
+            count_disp = min(self._songs_since_last_reco, n)
+            self.every_n_btn.configure(
+                text=f"● Auto-reco cada {n} canciones: {count_disp}/{n}",
+                fg_color="#16A34A",
+                hover_color="#15803D",
+                text_color="#FFFFFF",
+            )
+
+    def _count_stream_song_played(
+        self,
+        video_id: str,
+        is_human: bool,
+        requests_enabled: bool = True,
+    ) -> None:
+        if not video_id or video_id == self._last_counted_nb_video_id:
+            return
+        self._last_counted_nb_video_id = video_id
+        if not is_human:
+            # Our own recommendation started playing; do not count it toward the next trigger
+            self._update_every_n_btn()
+            return
+
+        n = max(1, int(self.config_data.auto_recommend_every_n))
+        self._songs_since_last_reco += 1
+        if self._songs_since_last_reco >= n:
+            if self.config_data.auto_recommend_enabled:
+                self._songs_since_last_reco = 0
+                if (
+                    requests_enabled
+                    and self._can_send()
+                    and not self._busy_periodic_reco
+                    and (time.time() - self.last_sent_time) >= AUTO_DJ_POST_SEND_GUARD
+                ):
+                    self._trigger_periodic_recommendation()
+                else:
+                    self._pending_periodic_reco = True
+            else:
+                self._songs_since_last_reco = n
+        self._update_every_n_btn()
+
+    def _after_local_song_dispatched(self, song: SongItem) -> None:
+        # When Nightbot sync is disabled or unavailable, count locally dispatched human songs
+        if not song.is_auto_dj and (
+            not self.config_data.sync_nightbot_queue or self.stream_queue_state is None
+        ):
+            n = max(1, int(self.config_data.auto_recommend_every_n))
+            self._songs_since_last_reco += 1
+            if self._songs_since_last_reco >= n and self.config_data.auto_recommend_enabled:
+                self._songs_since_last_reco = 0
+                self._pending_periodic_reco = True
+        self._update_every_n_btn()
+
+    def _send_song_direct(self, song: SongItem, source_label: str) -> bool:
+        """Send a single song directly without touching the user's local queue."""
+        if not self._can_send():
+            return False
+
+        self._auto_dj_sent_ids.add(song.video_id)
+        self._remember_stream_song(song, is_human=False)
+        self._record_history(song.video_id)
+
+        if self.config_data.owner_mode:
+            self.last_sent_song = song
+            self.last_sent_time = time.time()
+            if self.config_data.dry_run and not self._has_nightbot_session():
+                self.log(f"[SIMULACIÓN SIN CHAT] {source_label}: {song.title} ({song.url})")
+                return True
+            self.log(f"🔇 {source_label}: {song.title}")
+            self._dispatch_via_nightbot_api(song)
+            return True
+
+        prefix = (self.config_data.command_prefix or "!songs request").strip()
+        cmd = f"{prefix} {song.url}"
+        if self.config_data.dry_run and not self.irc.is_connected:
+            self.log(f"[SIMULACIÓN] {source_label}: {cmd} ({song.title})")
+        else:
+            try:
+                self.irc.send_chat_message(cmd)
+                self.log(f"{source_label}: {song.title} ({cmd})")
+            except Exception as exc:
+                self.log(f"⚠️ Error enviando recomendación automática: {exc}")
+                return False
+
+        self.last_sent_song = song
+        self.last_sent_time = time.time()
+        if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
+            self.after(3500, lambda: self._refresh_nightbot_async(force=True))
+        return True
+
+    def _trigger_periodic_recommendation(self) -> None:
+        if self._busy_periodic_reco or not self.config_data.auto_recommend_enabled:
+            return
+        if not self._can_send():
+            self._pending_periodic_reco = True
+            self._update_every_n_btn()
+            return
+
+        self._pending_periodic_reco = False
+        self._busy_periodic_reco = True
+        self._update_every_n_btn()
+
+        n = max(1, int(self.config_data.auto_recommend_every_n))
+        seeds = self._get_stream_seed_songs(max_seeds=4)
+        excludes = self._all_known_ids()
+        self.log(f"✨ Pasaron {n} canciones — buscando 1 recomendación basada en el stream...")
+
+        def worker() -> None:
+            try:
+                if seeds:
+                    picks = self.yt.recommend_from_history(
+                        seeds,
+                        limit=3,
+                        max_duration_seconds=self._max_duration_seconds(),
+                        exclude_ids=excludes,
+                        avoid_live_versions=self.config_data.avoid_live_versions,
+                        max_seeds=3,
+                    )
+                else:
+                    picks = self.yt.recommend_by_mood(
+                        "Sorpréndeme",
+                        limit=1,
+                        max_duration_seconds=self._max_duration_seconds(),
+                        exclude_ids=excludes,
+                        avoid_live_versions=self.config_data.avoid_live_versions,
+                    )
+
+                def finish() -> None:
+                    self._busy_periodic_reco = False
+                    if not self.config_data.auto_recommend_enabled:
+                        self._update_every_n_btn()
+                        return
+                    if not picks:
+                        self.log("✨ No se encontró una recomendación nueva esta vez.")
+                        self._update_every_n_btn()
+                        return
+                    pick = SongItem(
+                        video_id=picks[0].video_id,
+                        title=picks[0].title,
+                        channel=picks[0].channel,
+                        duration=picks[0].duration,
+                        url=picks[0].url,
+                        is_auto_dj=True,
+                    )
+                    self._send_song_direct(
+                        pick,
+                        source_label=f"✨ Recomendación automática (cada {n} canciones)",
+                    )
+                    self._update_every_n_btn()
+
+                self.after(0, finish)
+            except Exception as exc:
+                def on_err() -> None:
+                    self._busy_periodic_reco = False
+                    self.log(f"⚠️ Error buscando recomendación automática: {exc}")
+                    self._update_every_n_btn()
+
+                self.after(0, on_err)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _dispatch_via_nightbot_api(self, song: SongItem) -> None:
         """Send song directly to Nightbot queue on a background thread with automatic token refresh."""
@@ -4622,11 +4874,12 @@ class SongRequesterApp(ctk.CTk):
         try:
             now = time.time()
             auto_dj_watching = self.config_data.auto_dj and self._can_send()
+            periodic_reco_watching = self.config_data.auto_recommend_enabled and self._can_send()
 
             # Adaptive Nightbot polling (5s when stream queue is empty & ending soon, 12s active, 25s idle)
             if self.config_data.sync_nightbot_queue and self.config_data.normalized_channel():
                 is_minimized = self.state() == "iconic"
-                active_watch = self.auto_running or auto_dj_watching
+                active_watch = self.auto_running or auto_dj_watching or periodic_reco_watching
                 if active_watch or not is_minimized:
                     urgent = False
                     if active_watch and self.stream_queue_state is not None and len(self.stream_queue_state.upcoming) == 0:
@@ -4640,6 +4893,22 @@ class SongRequesterApp(ctk.CTk):
                     )
                     if not self._nightbot_fetching and (now - self._last_nightbot_poll >= poll_every):
                         self._refresh_nightbot_async()
+
+            # Dispatch pending periodic recommendation (every N songs) as soon as ready
+            if (
+                self._pending_periodic_reco
+                and self.config_data.auto_recommend_enabled
+                and not self._busy_periodic_reco
+                and self._can_send()
+                and (now - self.last_sent_time) >= AUTO_DJ_POST_SEND_GUARD
+            ):
+                nb_ok = (
+                    not self.config_data.sync_nightbot_queue
+                    or self.stream_queue_state is None
+                    or self.stream_queue_state.requests_enabled
+                )
+                if nb_ok:
+                    self._trigger_periodic_recommendation()
 
             if self.auto_running:
                 if not self._can_send():

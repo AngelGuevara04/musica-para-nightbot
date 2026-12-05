@@ -40,6 +40,8 @@ class AppConfig:
     max_song_duration_minutes: int = 8
     dry_run: bool = False
     auto_dj: bool = False
+    auto_recommend_enabled: bool = True
+    auto_recommend_every_n: int = 2
     sync_nightbot_queue: bool = True
     avoid_live_versions: bool = True
     auto_connect: bool = False
