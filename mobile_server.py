@@ -88,7 +88,7 @@ def build_credentials_qr_url(
 
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    return f"{MOBILE_PWA_URL}#setup={b64}"
+    return f"nightbotmod://setup?d={b64}"
 
 
 def render_qr_to_canvas(canvas: Any, payload: str, size: int = 210) -> None:

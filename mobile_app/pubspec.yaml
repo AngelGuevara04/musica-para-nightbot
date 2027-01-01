@@ -1,0 +1,26 @@
+name: musica_para_nightbot
+description: "App móvil nativa de Música para Nightbot y Moderador de Twitch"
+publish_to: 'none'
+version: 2.0.0+200
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+  mobile_scanner: ^6.0.2
+  webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.3.0
+  audioplayers: ^6.1.0
+  url_launcher: ^6.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

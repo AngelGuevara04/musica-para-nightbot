@@ -1,6 +1,19 @@
-# 🎵 Música para Nightbot
+# 🎵 Música para Nightbot (Windows + Android)
 
-App de escritorio ligera para Windows que automatiza pedidos de canciones en Twitch (`!songs request <enlace_youtube>`) sincronizada en tiempo real con la cola pública de **Nightbot**.
+App ligera para **Windows (`.exe`)** y **Android nativo (`.apk`)** para controlar música de **Nightbot** y moderar tu canal de **Twitch** en tiempo real.
+
+## ⬇️ Descarga directa desde GitHub
+
+- **📱 App Móvil Android (`.apk` nativa):** [Descargar MusicaParaNightbot.apk (última versión)](https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest/download/MusicaParaNightbot.apk)
+- **💻 App de Escritorio Windows (`.exe`):** [Descargar MusicaParaNightbot.exe (última versión)](https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest/download/MusicaParaNightbot.exe)
+
+*(Ambas versiones buscan e instalan actualizaciones automáticamente desde GitHub Releases).*
+
+### 📱 Cómo pasar tus tokens y permisos de Moderador al celular en 1 segundo
+1. Instala `MusicaParaNightbot.apk` en tu Android (puedes bajarlo con el enlace de arriba o escaneando el **QR 1** en la pestaña `📱 Móvil` de tu PC).
+2. En tu PC abre **`📱 Móvil`** → pulsa **`👁️ Mostrar QR de configuración`** (privado, no lo muestres en stream).
+3. En tu celular abre la app → **`⚙️ Config`** → **`📷 Escanear QR de mi PC`** y apunta al código QR.
+   - Se importan al instante tu canal, usuario, token OAuth con permisos de Moderador, Auto-DJ, cada 2 canciones y tiempos — funcionando incluso con tu PC apagada y en segundo plano.
 
 ## Funciones principales
 

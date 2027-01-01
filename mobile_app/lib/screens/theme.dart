@@ -1,0 +1,93 @@
+import 'package:flutter/material.dart';
+
+class AppColors {
+  static const bg = Color(0xFF0E0E14);
+  static const header = Color(0xFF14141F);
+  static const panel = Color(0xFF151520);
+  static const item = Color(0xFF1C1C2B);
+  static const border = Color(0xFF252538);
+  static const streamItem = Color(0xFF172030);
+  static const nowPlaying = Color(0xFF22183A);
+  static const purple = Color(0xFF9146FF);
+  static const purpleDark = Color(0xFF772CE8);
+  static const green = Color(0xFF22C55E);
+  static const greenBg = Color(0xFF16A34A);
+  static const amber = Color(0xFFF59E0B);
+  static const amberBg = Color(0xFF9A5009);
+  static const red = Color(0xFFEF4444);
+  static const redBg = Color(0xFFDC2626);
+  static const text = Color(0xFFF3F4F6);
+  static const muted = Color(0xFF9898B0);
+}
+
+ThemeData buildStudioTheme() {
+  return ThemeData(
+    useMaterial3: true,
+    brightness: Brightness.dark,
+    scaffoldBackgroundColor: AppColors.bg,
+    colorScheme: const ColorScheme.dark(
+      primary: AppColors.purple,
+      secondary: AppColors.green,
+      surface: AppColors.panel,
+      error: AppColors.red,
+    ),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: AppColors.header,
+      foregroundColor: AppColors.text,
+      elevation: 0,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: AppColors.bg,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      hintStyle: const TextStyle(color: AppColors.muted, fontSize: 13),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppColors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppColors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: const BorderSide(color: AppColors.purple, width: 1.5),
+      ),
+    ),
+  );
+}
+
+Widget studioCard({
+  required Widget child,
+  Color bg = AppColors.panel,
+  Color border = AppColors.border,
+  EdgeInsetsGeometry padding = const EdgeInsets.all(12),
+}) {
+  return Container(
+    width: double.infinity,
+    padding: padding,
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(13),
+      border: Border.all(color: border),
+    ),
+    child: child,
+  );
+}
+
+Widget statusPill(String text, {Color bg = AppColors.item, Color fg = AppColors.muted}) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      text,
+      style: TextStyle(color: fg, fontSize: 11, fontWeight: FontWeight.w700),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+  );
+}
