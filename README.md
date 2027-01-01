@@ -4,7 +4,7 @@ App ligera para **Windows (`.exe`)** y **Android nativo (`.apk`)** para controla
 
 ## ⬇️ Descarga directa desde GitHub
 
-- **📱 App Móvil Android (`.apk` nativa):** [Descargar MusicaParaNightbot.apk (última versión)](https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest/download/MusicaParaNightbot.apk)
+- **📱 App Móvil Android (`.apk` nativa):** [Ir al último Release en GitHub (toca `MusicaParaNightbot.apk` en Assets)](https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest)
 - **💻 App de Escritorio Windows (`.exe`):** [Descargar MusicaParaNightbot.exe (última versión)](https://github.com/AngelGuevara04/musica-para-nightbot/releases/latest/download/MusicaParaNightbot.exe)
 
 *(Ambas versiones buscan e instalan actualizaciones automáticamente desde GitHub Releases).*

@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'screens/chat_tab.dart';
-import 'screens/config_tab.dart';
-import 'screens/mod_tab.dart';
+import 'screens/control_panel_tab.dart';
 import 'screens/music_tab.dart';
 import 'screens/qr_scanner_screen.dart';
 import 'screens/theme.dart';
@@ -36,8 +34,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   final AppController _ctrl = AppController();
-  final TextEditingController _modTargetCtrl = TextEditingController();
-  int _tabIndex = 0;
+  int _tabIndex = 0; // 0 = Panel único (Mod/Chat/Config), 1 = Nightbot (Música)
   bool _showStream = false;
 
   @override
@@ -56,16 +53,11 @@ class _HomeShellState extends State<HomeShell> {
           ),
         );
     };
-    _ctrl.init().then((_) {
-      if (mounted && !_ctrl.settings.hasCredentials) {
-        setState(() => _tabIndex = 3);
-      }
-    });
+    _ctrl.init();
   }
 
   @override
   void dispose() {
-    _modTargetCtrl.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -75,10 +67,7 @@ class _HomeShellState extends State<HomeShell> {
       MaterialPageRoute(builder: (_) => const QrScannerScreen()),
     );
     if (scanned != null && scanned.isNotEmpty) {
-      final ok = await _ctrl.importFromQrText(scanned);
-      if (ok && mounted) {
-        setState(() => _tabIndex = 0);
-      }
+      await _ctrl.importFromQrText(scanned);
     }
   }
 
@@ -93,18 +82,18 @@ class _HomeShellState extends State<HomeShell> {
 
         return Scaffold(
           appBar: AppBar(
-            toolbarHeight: 60,
+            toolbarHeight: 58,
             titleSpacing: 12,
             title: Row(
               children: [
                 Container(
-                  width: 34,
-                  height: 34,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(color: AppColors.purple, borderRadius: BorderRadius.circular(9)),
                   alignment: Alignment.center,
-                  child: const Text('🎵', style: TextStyle(fontSize: 16)),
+                  child: const Text('🎵', style: TextStyle(fontSize: 15)),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -146,7 +135,7 @@ class _HomeShellState extends State<HomeShell> {
                 ),
                 onPressed: () {
                   if (ch.isEmpty) {
-                    _ctrl.onToast?.call('Primero carga tu canal con el QR en ⚙️ Config');
+                    _ctrl.onToast?.call('Primero escanea tu QR en ⚙️ Config');
                     return;
                   }
                   setState(() => _showStream = !_showStream);
@@ -161,14 +150,11 @@ class _HomeShellState extends State<HomeShell> {
           ),
           body: Column(
             children: [
-              // Optional Docked Live Twitch Stream Player
               if (_showStream && ch.isNotEmpty)
                 TwitchPlayerWidget(
                   channel: ch,
                   onClose: () => setState(() => _showStream = false),
                 ),
-
-              // Remote GitHub Update Banner
               if (upd != null && upd.hasUpdate)
                 Container(
                   width: double.infinity,
@@ -190,7 +176,7 @@ class _HomeShellState extends State<HomeShell> {
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
                             ),
                             Text(
-                              _ctrl.downloadingUpdate ? _ctrl.updateStatusText : 'Descarga e instala directo desde GitHub',
+                              _ctrl.downloadingUpdate ? _ctrl.updateStatusText : 'Toca para actualizar directo desde GitHub',
                               style: const TextStyle(color: Color(0xFFBBF7D0), fontSize: 11),
                             ),
                           ],
@@ -208,44 +194,37 @@ class _HomeShellState extends State<HomeShell> {
                     ],
                   ),
                 ),
-
               Expanded(
                 child: IndexedStack(
                   index: _tabIndex,
                   children: [
+                    ControlPanelTab(
+                      ctrl: _ctrl,
+                      onOpenQrScanner: _openQrScanner,
+                    ),
                     MusicTab(ctrl: _ctrl),
-                    ModTab(
-                      ctrl: _ctrl,
-                      targetUserCtrl: _modTargetCtrl,
-                      onOpenQrScanner: _openQrScanner,
-                    ),
-                    ChatTab(
-                      ctrl: _ctrl,
-                      onPickUserForMod: (user) {
-                        _modTargetCtrl.text = user;
-                        setState(() => _tabIndex = 1);
-                        _ctrl.onToast?.call('👤 @$user seleccionado en Moderador');
-                      },
-                    ),
-                    ConfigTab(
-                      ctrl: _ctrl,
-                      onOpenQrScanner: _openQrScanner,
-                    ),
                   ],
                 ),
               ),
             ],
           ),
           bottomNavigationBar: NavigationBar(
+            height: 62,
             backgroundColor: AppColors.header,
             indicatorColor: AppColors.purple.withValues(alpha: 0.25),
             selectedIndex: _tabIndex,
             onDestinationSelected: (i) => setState(() => _tabIndex = i),
             destinations: const [
-              NavigationDestination(icon: Icon(Icons.music_note_outlined), selectedIcon: Icon(Icons.music_note, color: AppColors.purple), label: 'Música'),
-              NavigationDestination(icon: Icon(Icons.shield_outlined), selectedIcon: Icon(Icons.shield, color: AppColors.green), label: 'Moderador'),
-              NavigationDestination(icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble, color: AppColors.purple), label: 'Chat'),
-              NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings, color: AppColors.purple), label: 'Config'),
+              NavigationDestination(
+                icon: Icon(Icons.shield_outlined),
+                selectedIcon: Icon(Icons.shield, color: AppColors.green),
+                label: 'Panel Mod',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.music_note_outlined),
+                selectedIcon: Icon(Icons.music_note, color: AppColors.purple),
+                label: 'Nightbot',
+              ),
             ],
           ),
         );

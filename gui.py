@@ -1267,9 +1267,9 @@ class SongRequesterApp(ctk.CTk):
         ctk.CTkLabel(
             app_card,
             text=(
-                "Escanea este QR con tu Android para descargar e instalar la app nativa (MusicaParaNightbot.apk).\n\n"
-                "• Se actualiza remotamente desde GitHub: solo la descargas una vez.\n"
-                "• Funciona con tu PC apagada (incluye 2do plano para Auto-DJ, cada 2 canciones, reproductor en vivo del stream, Nightbot y Moderador)."
+                "Escanea este QR con tu Android para abrir el último Release en GitHub y tocar 'MusicaParaNightbot.apk' (en Assets).\n\n"
+                "• Se actualiza remotamente desde GitHub dentro de la app: solo la descargas una vez.\n"
+                "• Funciona con tu PC apagada (2do plano para Auto-DJ, cada 2 canciones, stream en vivo, Nightbot y Moderador)."
             ),
             font=self.f_reg_11,
             text_color=TEXT_PRIMARY,

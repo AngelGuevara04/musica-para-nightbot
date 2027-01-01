@@ -91,3 +91,85 @@ Widget statusPill(String text, {Color bg = AppColors.item, Color fg = AppColors.
     ),
   );
 }
+
+class AccordionSection extends StatelessWidget {
+  final String title;
+  final String? badgeText;
+  final Color badgeBg;
+  final Color badgeFg;
+  final Color accentColor;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final Widget child;
+
+  const AccordionSection({
+    super.key,
+    required this.title,
+    required this.expanded,
+    required this.onToggle,
+    required this.child,
+    this.badgeText,
+    this.badgeBg = AppColors.item,
+    this.badgeFg = AppColors.muted,
+    this.accentColor = AppColors.text,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: AppColors.panel,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+          color: expanded ? AppColors.purple.withValues(alpha: 0.7) : AppColors.border,
+        ),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(13),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        color: expanded ? Colors.white : accentColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (badgeText != null && badgeText!.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 165),
+                      child: statusPill(badgeText!, bg: badgeBg, fg: badgeFg),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  Icon(
+                    expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                    color: expanded ? AppColors.purple : AppColors.muted,
+                    size: 22,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: child,
+            ),
+        ],
+      ),
+    );
+  }
+}
