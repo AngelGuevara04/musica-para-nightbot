@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/app_controller.dart';
@@ -33,6 +34,13 @@ class _ControlPanelTabState extends State<ControlPanelTab> {
   final _pollCtrl = TextEditingController();
   final _chatCtrl = TextEditingController();
   final _chatScroll = ScrollController();
+
+  // Live title/game auto-sync + Twitch category search autocomplete
+  String _lastLiveTitle = '';
+  String _lastLiveGame = '';
+  List<String> _gameSuggestions = [];
+  bool _searchingGames = false;
+  Timer? _gameDebounce;
 
   // Config controllers
   final _chCtrl = TextEditingController();
@@ -74,8 +82,49 @@ class _ControlPanelTabState extends State<ControlPanelTab> {
     _avoidLive = s.avoidLiveVersions;
   }
 
+  void _syncLiveFields() {
+    final live = widget.ctrl.liveStatus;
+    if (live.title.isNotEmpty && live.title != _lastLiveTitle) {
+      if (_titleCtrl.text.trim().isEmpty || _titleCtrl.text.trim() == _lastLiveTitle) {
+        _titleCtrl.text = live.title;
+      }
+      _lastLiveTitle = live.title;
+    }
+    if (live.gameName.isNotEmpty && live.gameName != _lastLiveGame) {
+      if (_gameCtrl.text.trim().isEmpty || _gameCtrl.text.trim() == _lastLiveGame) {
+        _gameCtrl.text = live.gameName;
+      }
+      _lastLiveGame = live.gameName;
+    }
+  }
+
+  void _onGameTextChanged(String val) {
+    _gameDebounce?.cancel();
+    final q = val.trim();
+    if (q.length < 2 || q == _lastLiveGame) {
+      if (_gameSuggestions.isNotEmpty || _searchingGames) {
+        setState(() {
+          _gameSuggestions = [];
+          _searchingGames = false;
+        });
+      }
+      return;
+    }
+    _gameDebounce = Timer(const Duration(milliseconds: 350), () async {
+      if (!mounted) return;
+      setState(() => _searchingGames = true);
+      final hits = await widget.ctrl.searchTwitchGames(q);
+      if (!mounted) return;
+      setState(() {
+        _searchingGames = false;
+        _gameSuggestions = hits;
+      });
+    });
+  }
+
   @override
   void dispose() {
+    _gameDebounce?.cancel();
     _targetCtrl.dispose();
     _reasonCtrl.dispose();
     _announceCtrl.dispose();
@@ -196,6 +245,7 @@ class _ControlPanelTabState extends State<ControlPanelTab> {
   @override
   Widget build(BuildContext context) {
     _syncCfg();
+    _syncLiveFields();
     final c = widget.ctrl;
     final live = c.liveStatus;
     final m = c.chatModes;
@@ -422,38 +472,109 @@ class _ControlPanelTabState extends State<ControlPanelTab> {
             children: [
               Row(
                 children: [
-                  Expanded(child: TextField(controller: _titleCtrl, decoration: const InputDecoration(hintText: 'Nuevo título del stream...'))),
+                  Expanded(
+                    child: TextField(
+                      controller: _titleCtrl,
+                      decoration: const InputDecoration(labelText: 'Título actual / nuevo del stream'),
+                    ),
+                  ),
                   const SizedBox(width: 6),
                   FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2B2B3F), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.purple, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
                     onPressed: () {
-                      if (_titleCtrl.text.trim().isEmpty) return;
-                      _safeCmd('!title ${_titleCtrl.text.trim()}');
-                      _titleCtrl.clear();
+                      final t = _titleCtrl.text.trim();
+                      if (t.isEmpty) return;
+                      _safeCmd('!title $t');
+                      _lastLiveTitle = t;
                       Future.delayed(const Duration(seconds: 3), () => c.refreshLiveAndModes());
                     },
                     child: const Text('Título', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(child: TextField(controller: _gameCtrl, decoration: const InputDecoration(hintText: 'Nuevo juego / categoría...'))),
+                  Expanded(
+                    child: TextField(
+                      controller: _gameCtrl,
+                      onChanged: _onGameTextChanged,
+                      decoration: InputDecoration(
+                        labelText: 'Juego / Categoría (escribe para buscar)',
+                        suffixIcon: _searchingGames
+                            ? const Padding(
+                                padding: EdgeInsets.all(10),
+                                child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.purple)),
+                              )
+                            : (_gameCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 16),
+                                    onPressed: () {
+                                      setState(() {
+                                        _gameCtrl.clear();
+                                        _gameSuggestions = [];
+                                      });
+                                    },
+                                  )
+                                : null),
+                      ),
+                    ),
+                  ),
                   const SizedBox(width: 6),
                   FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2B2B3F), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.purple, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
                     onPressed: () {
-                      if (_gameCtrl.text.trim().isEmpty) return;
-                      _safeCmd('!game ${_gameCtrl.text.trim()}');
-                      _gameCtrl.clear();
+                      final g = _gameCtrl.text.trim();
+                      if (g.isEmpty) return;
+                      _safeCmd('!game $g');
+                      _lastLiveGame = g;
+                      setState(() => _gameSuggestions = []);
                       Future.delayed(const Duration(seconds: 3), () => c.refreshLiveAndModes());
                     },
                     child: const Text('Juego', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              if (_gameSuggestions.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: AppColors.bg,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: AppColors.purple.withValues(alpha: 0.6)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final cat in _gameSuggestions)
+                        InkWell(
+                          onTap: () {
+                            setState(() {
+                              _gameCtrl.text = cat;
+                              _gameSuggestions = [];
+                            });
+                          },
+                          borderRadius: BorderRadius.circular(7),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.sports_esports, size: 15, color: AppColors.purple),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(cat, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(child: TextField(controller: _pollCtrl, decoration: const InputDecoration(hintText: 'Encuesta: Pregunta | Op1 | Op2'))),

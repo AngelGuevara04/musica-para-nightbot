@@ -89,7 +89,7 @@ class SongRequesterApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.title(f"Música para Nightbot v{APP_VERSION}")
+        self.title(f"StreamMod v{APP_VERSION} • Control de Stream, Moderador & Nightbot")
         self.geometry("1160x740")
         self.minsize(980, 620)
         self.configure(fg_color=APP_BG)
@@ -179,6 +179,10 @@ class SongRequesterApp(ctk.CTk):
         self._recent_chat_lines: deque[dict[str, str]] = deque(maxlen=40)
         self._creds_qr_visible: bool = False
         self._creds_qr_hide_job: str | None = None
+        self._last_live_title: str = ""
+        self._last_live_game: str = ""
+        self._game_search_job: str | None = None
+        self._game_search_seq: int = 0
         self.mobile_bridge = MobileBridgeServer(api_handler=self._handle_mobile_api)
 
         self._build_ui()
@@ -249,7 +253,7 @@ class SongRequesterApp(ctk.CTk):
 
         ctk.CTkLabel(
             brand_box,
-            text="Música para Nightbot",
+            text="StreamMod",
             font=self.f_brand,
             text_color=TEXT_PRIMARY,
             anchor="w",
@@ -1035,11 +1039,11 @@ class SongRequesterApp(ctk.CTk):
             anchor="w",
         ).grid(row=0, column=0, padx=10, pady=(8, 6), sticky="ew")
 
-        # Title
+        # Title (auto-prefilled with current live stream title)
         t_row = ctk.CTkFrame(nb_card, fg_color="transparent")
         t_row.grid(row=1, column=0, padx=10, pady=3, sticky="ew")
         t_row.grid_columnconfigure(0, weight=1)
-        self.mod_title_entry = mk_entry(t_row, "Nuevo título del stream...")
+        self.mod_title_entry = mk_entry(t_row, "Título actual / nuevo del stream...")
         self.mod_title_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
         ctk.CTkButton(
             t_row,
@@ -1050,15 +1054,16 @@ class SongRequesterApp(ctk.CTk):
             font=self.f_bold_11,
             fg_color=BTN_SECONDARY,
             hover_color=TWITCH_PURPLE,
-            command=lambda: self._send_raw_chat_cmd("!title", self.mod_title_entry.get(), clear_entry=self.mod_title_entry),
+            command=self._apply_stream_title_from_entry,
         ).grid(row=0, column=1)
 
-        # Game
+        # Game (auto-prefilled + live Twitch category search suggestions)
         g_row = ctk.CTkFrame(nb_card, fg_color="transparent")
         g_row.grid(row=2, column=0, padx=10, pady=3, sticky="ew")
         g_row.grid_columnconfigure(0, weight=1)
-        self.mod_game_entry = mk_entry(g_row, "Nuevo juego / categoría (ej: Just Chatting, Fortnite)...")
+        self.mod_game_entry = mk_entry(g_row, "Juego / categoría actual (escribe para buscar en Twitch)...")
         self.mod_game_entry.grid(row=0, column=0, padx=(0, 6), sticky="ew")
+        self.mod_game_entry.bind("<KeyRelease>", self._on_mod_game_keyrelease)
         ctk.CTkButton(
             g_row,
             text="🎮 Cambiar juego",
@@ -1068,8 +1073,18 @@ class SongRequesterApp(ctk.CTk):
             font=self.f_bold_11,
             fg_color=BTN_SECONDARY,
             hover_color=TWITCH_PURPLE,
-            command=lambda: self._send_raw_chat_cmd("!game", self.mod_game_entry.get(), clear_entry=self.mod_game_entry),
+            command=self._apply_stream_game_from_entry,
         ).grid(row=0, column=1)
+
+        self.game_suggestions_frame = ctk.CTkFrame(
+            g_row,
+            fg_color=PANEL_BG,
+            border_width=1,
+            border_color=TWITCH_PURPLE,
+            corner_radius=8,
+        )
+        self.game_suggestions_frame.grid(row=1, column=0, columnspan=2, pady=(4, 2), sticky="ew")
+        self.game_suggestions_frame.grid_remove()
 
         # Poll
         p_row = ctk.CTkFrame(nb_card, fg_color="transparent")
@@ -4206,9 +4221,101 @@ class SongRequesterApp(ctk.CTk):
 
         self.dash_title_lbl.configure(text=f"📝 Título: {title or '—'}")
         self.dash_game_lbl.configure(text=f"🎮 Juego / Categoría: {game or '—'}")
+
+        # Auto-prefill live title & game in Moderator inputs if empty or still showing previous live value
+        if title and title != self._last_live_title:
+            cur_t = self.mod_title_entry.get().strip()
+            if not cur_t or cur_t == self._last_live_title:
+                self.mod_title_entry.delete(0, "end")
+                self.mod_title_entry.insert(0, title)
+            self._last_live_title = title
+        if game and game != self._last_live_game:
+            cur_g = self.mod_game_entry.get().strip()
+            if not cur_g or cur_g == self._last_live_game:
+                self.mod_game_entry.delete(0, "end")
+                self.mod_game_entry.insert(0, game)
+            self._last_live_game = game
+
         if announce:
             st = f"EN VIVO ({viewers} espectadores)" if is_live else "Offline"
             self.log(f"📺 Estado del stream actualizado: {st} • {game or 'Sin categoría'}")
+
+    def _apply_stream_title_from_entry(self) -> None:
+        t = self.mod_title_entry.get().strip()
+        if not t:
+            return
+        self._last_live_title = t
+        self._send_raw_chat_cmd("!title", t)
+
+    def _apply_stream_game_from_entry(self) -> None:
+        g = self.mod_game_entry.get().strip()
+        if not g:
+            return
+        self._last_live_game = g
+        self.game_suggestions_frame.grid_remove()
+        self._send_raw_chat_cmd("!game", g)
+
+    def _on_mod_game_keyrelease(self, _event=None) -> None:
+        if self._game_search_job is not None:
+            try:
+                self.after_cancel(self._game_search_job)
+            except Exception:
+                pass
+            self._game_search_job = None
+
+        q = self.mod_game_entry.get().strip()
+        if len(q) < 2 or q == self._last_live_game or not self.config_data.oauth_token.strip():
+            self.game_suggestions_frame.grid_remove()
+            return
+
+        self._game_search_seq += 1
+        seq = self._game_search_seq
+        self._game_search_job = self.after(350, lambda: self._search_twitch_games_async(q, seq))
+
+    def _search_twitch_games_async(self, query: str, seq: int) -> None:
+        token = self.config_data.oauth_token.strip()
+        if not token:
+            return
+
+        def worker() -> None:
+            try:
+                hits = self.helix.search_categories(token, query, limit=6)
+                self.after(0, self._render_game_suggestions, hits, seq)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_game_suggestions(self, hits: list[dict[str, str]], seq: int) -> None:
+        if seq != self._game_search_seq:
+            return
+        for w in self.game_suggestions_frame.winfo_children():
+            w.destroy()
+        if not hits:
+            self.game_suggestions_frame.grid_remove()
+            return
+        self.game_suggestions_frame.grid()
+        for item in hits[:6]:
+            name = item.get("name", "")
+            if not name:
+                continue
+            ctk.CTkButton(
+                self.game_suggestions_frame,
+                text=f"🎮 {name}",
+                height=26,
+                corner_radius=6,
+                anchor="w",
+                font=self.f_reg_11,
+                fg_color="transparent",
+                hover_color=TWITCH_PURPLE,
+                text_color=TEXT_PRIMARY,
+                command=lambda n=name: self._pick_game_suggestion(n),
+            ).pack(fill="x", padx=4, pady=1)
+
+    def _pick_game_suggestion(self, game_name: str) -> None:
+        self.mod_game_entry.delete(0, "end")
+        self.mod_game_entry.insert(0, game_name)
+        self.game_suggestions_frame.grid_remove()
 
     def _refresh_all_live_dashboard_async(self, announce: bool = False) -> None:
         self._refresh_live_status_async(announce=announce)

@@ -324,3 +324,28 @@ class TwitchHelixClient:
             "title": title,
             "game_name": game_name,
         }
+
+    def search_categories(self, oauth_token: str, query: str, limit: int = 6) -> list[dict[str, str]]:
+        """Search official Twitch game/category names via GET /helix/search/categories."""
+        clean = query.strip()
+        if len(clean) < 2:
+            return []
+        data = self._helix(
+            oauth_token,
+            "/search/categories",
+            method="GET",
+            params={"query": clean, "first": str(max(1, min(limit, 10)))},
+        )
+        items = data.get("data") or []
+        results: list[dict[str, str]] = []
+        for item in items:
+            name = str(item.get("name") or "").strip()
+            if name:
+                results.append(
+                    {
+                        "id": str(item.get("id") or ""),
+                        "name": name,
+                        "box_art_url": str(item.get("box_art_url") or ""),
+                    }
+                )
+        return results

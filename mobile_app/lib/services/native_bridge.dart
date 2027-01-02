@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import 'models.dart';
 
 class NativeBridge {
-  static const appVersion = '2.1.0';
+  static const appVersion = '2.2.0';
   static const _channel = MethodChannel('com.angelguevara.musicaparanightbot/native');
   static const _latestReleaseApi =
       'https://api.github.com/repos/AngelGuevara04/musica-para-nightbot/releases/latest';

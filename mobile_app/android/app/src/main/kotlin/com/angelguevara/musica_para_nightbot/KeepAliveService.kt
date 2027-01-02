@@ -76,7 +76,7 @@ class KeepAliveService : Service() {
         }
 
         val notif = builder
-            .setContentTitle("Música para Nightbot")
+            .setContentTitle("StreamMod")
             .setContentText(status)
             .setSmallIcon(R.drawable.ic_notif)
             .setOngoing(true)

@@ -17,7 +17,7 @@ class NightbotModApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Música para Nightbot',
+      title: 'StreamMod',
       debugShowCheckedModeBanner: false,
       theme: buildStudioTheme(),
       home: const HomeShell(),
@@ -104,7 +104,7 @@ class _HomeShellState extends State<HomeShell> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
-                            ch.isEmpty ? 'Nightbot Mod' : '#$ch',
+                            ch.isEmpty ? 'StreamMod' : '#$ch',
                             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
                           ),
                           if (live.isLive)

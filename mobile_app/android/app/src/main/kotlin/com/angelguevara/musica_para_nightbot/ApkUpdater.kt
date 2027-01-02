@@ -36,7 +36,7 @@ object ApkUpdater {
                 onProgress(5, "Descargando actualización desde GitHub...")
                 val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "MusicaParaNightbot-Android/2.1.0")
+                    setRequestProperty("User-Agent", "StreamMod-Android/2.2.0")
                     connectTimeout = 15000
                     readTimeout = 45000
                 }

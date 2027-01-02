@@ -283,4 +283,20 @@ class TwitchHelixService {
       body: {'message': message.trim(), 'color': color},
     );
   }
+
+  Future<List<String>> searchCategories(String oauthToken, String query, {int limit = 6}) async {
+    final clean = query.trim();
+    if (clean.length < 2) return [];
+    final data = await _request(
+      oauthToken,
+      '/search/categories',
+      query: {'query': clean, 'first': '${limit.clamp(1, 10)}'},
+    );
+    final list = (data['data'] as List?) ?? [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map((e) => (e['name'] ?? '').toString().trim())
+        .where((name) => name.isNotEmpty)
+        .toList();
+  }
 }

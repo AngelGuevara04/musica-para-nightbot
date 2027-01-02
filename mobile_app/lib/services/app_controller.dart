@@ -835,6 +835,15 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<List<String>> searchTwitchGames(String query) async {
+    if (settings.cleanToken.isEmpty || query.trim().length < 2) return [];
+    try {
+      return await helix.searchCategories(settings.cleanToken, query.trim(), limit: 6);
+    } catch (_) {
+      return [];
+    }
+  }
+
   Future<void> checkUpdates({bool manual = false}) async {
     if (checkingUpdate) return;
     checkingUpdate = true;

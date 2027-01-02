@@ -1,6 +1,6 @@
-# 🎵 Música para Nightbot (Windows + Android)
+# 🎛️ StreamMod (Windows + Android)
 
-App ligera para **Windows (`.exe`)** y **Android nativo (`.apk`)** para controlar música de **Nightbot** y moderar tu canal de **Twitch** en tiempo real.
+Centro de control ligero para **Windows (`.exe`)** y **Android nativo (`.apk`)** para **moderar Twitch**, gestionar tu **stream en vivo** (título, juego con autocompletado oficial, modos del chat, Escudo, chat y video en vivo) y automatizar la música de **Nightbot** (Auto-DJ y cada 2 canciones).
 
 ## ⬇️ Descarga directa desde GitHub
 
